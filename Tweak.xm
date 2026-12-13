@@ -1,6 +1,5 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
-#import <objc/message.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <MobileCoreServices/MobileCoreServices.h>
 #import <stdlib.h>
@@ -57,7 +56,7 @@ static void MPLInsertFiles(NSArray<NSURL *> *urls) {
         if(scoped) [url stopAccessingSecurityScopedResource];
         if(!copied){ MPLLog(@"[MessagesPls] copy failed %@: %@",url,copyError); continue; }
         NSURL *localURL=[NSURL fileURLWithPath:destination];
-        BOOL inserted=((BOOL(*)(id,SEL,id,id))objc_msgSend)(compose,selector,localURL,url.lastPathComponent);
+        BOOL inserted=((BOOL(*)(id,SEL,id,id))[compose methodForSelector:selector])(compose,selector,localURL,url.lastPathComponent);
         MPLLog(@"[MessagesPls] insert %@ result=%d",url.lastPathComponent,inserted);
     }
 }
@@ -87,12 +86,12 @@ static void MPLOpenFiles(id sender) {
         button.backgroundColor=[UIColor secondarySystemBackgroundColor];
         button.layer.cornerRadius=12;
         [button addTarget:self action:@selector(mpl_openFiles:) forControlEvents:UIControlEventTouchUpInside];
-        [self.view addSubview:button];
+        [((UIViewController *)self).view addSubview:button];
         objc_setAssociatedObject(self,MPLFilesButtonKey,button,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         MPLLog(@"[MessagesPls] Files action added to app menu");
     }
     CGFloat h=48, inset=12;
-    button.frame=CGRectMake(inset,MAX(0,self.view.bounds.size.height-h-inset),self.view.bounds.size.width-inset*2,h);
+    UIView *menuView=((UIViewController *)self).view;\n    button.frame=CGRectMake(inset,MAX(0,menuView.bounds.size.height-h-inset),menuView.bounds.size.width-inset*2,h);
     button.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleTopMargin;
 }
 %new
