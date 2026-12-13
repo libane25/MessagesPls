@@ -111,8 +111,8 @@ static void MPLDescribeObject(id object, NSString *tag) {
         [items enumerateObjectsUsingBlock:^(id item, NSUInteger idx, BOOL *stop) {
             MPLDescribeObject(item, [NSString stringWithFormat:@"item[%lu]", (unsigned long)idx]);
         }];
-        MPLDescribeObject([self dataSource], @"menu.dataSource");
-        MPLDescribeObject([self delegate], @"menu.delegate");
+        MPLDescribeObject([(id)self dataSource], @"menu.dataSource");
+        MPLDescribeObject([(id)self delegate], @"menu.delegate");
     }
     return items;
 }
