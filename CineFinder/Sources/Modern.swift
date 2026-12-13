@@ -599,6 +599,15 @@ final class ProfilePickerViewController: UIViewController {
     }
 }
 
+/// Container whose empty areas pass touches through to the view below
+/// (the touch overlay), while buttons/slider inside still get touches.
+final class PassThroughView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+}
+
 // MARK: - Custom player (gestures, PiP, AirPlay, speed, aspect, subtitles)
 
 final class CinePlayerViewController: UIViewController,
@@ -619,7 +628,9 @@ final class CinePlayerViewController: UIViewController,
     private var rates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
     private var rateIndex = 2
 
-    private let controls = UIView()
+    private let controls = PassThroughView()
+    private let touchOverlay = UIView()
+    private let posterURL: String?
     private let topBar = UIStackView()
     private let bottomBar = UIStackView()
     private let centerBar = UIStackView()
@@ -632,8 +643,9 @@ final class CinePlayerViewController: UIViewController,
     private let spinner = UIActivityIndicatorView(style: .large)
     private var volumeSlider: UISlider?
 
-    init(url: URL, title: String, resumeKey: String) {
+    init(url: URL, title: String, resumeKey: String, posterURL: String? = nil) {
         self.url = url; self.titleText = title; self.resumeKey = resumeKey
+        self.posterURL = posterURL
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
     }
@@ -681,7 +693,8 @@ final class CinePlayerViewController: UIViewController,
                 self.timeLabel.text = "\(self.fmt(seconds)) / \(self.fmt(dur))"
                 self.spinner.stopAnimating()
                 ProgressStore.shared.save(key: self.resumeKey, title: self.titleText,
-                                          seconds: seconds, duration: dur)
+                                          seconds: seconds, duration: dur,
+                                          posterURL: self.posterURL)
             }
             let subTime = seconds - SubtitleStore.shared.delay
             self.subtitleLabel.text = SubtitleStore.shared.enabled
@@ -745,6 +758,18 @@ final class CinePlayerViewController: UIViewController,
         return b
     }
     private func buildControls() {
+        // Touch overlay sits above the video layer, below controls.
+        // All tap/pan gestures live here; controls pass empty-area
+        // touches through to it, buttons hit-test first.
+        touchOverlay.backgroundColor = .clear
+        touchOverlay.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(touchOverlay)
+        NSLayoutConstraint.activate([
+            touchOverlay.topAnchor.constraint(equalTo: view.topAnchor),
+            touchOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            touchOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            touchOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
         controls.backgroundColor = UIColor.black.withAlphaComponent(0.12)
         controls.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(controls)
@@ -949,26 +974,25 @@ final class CinePlayerViewController: UIViewController,
         tap.numberOfTapsRequired = 1
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(doubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
-        tap.require(toFail: doubleTap)
-        tap.delegate = self
-        doubleTap.delegate = self
+        // No require(toFail:): single tap toggles instantly; a double
+        // tap toggles twice (net no change) and seeks.
         tap.cancelsTouchesInView = false
-        view.addGestureRecognizer(doubleTap)
-        view.addGestureRecognizer(tap)
+        doubleTap.cancelsTouchesInView = false
+        touchOverlay.addGestureRecognizer(doubleTap)
+        touchOverlay.addGestureRecognizer(tap)
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panGesture(_:)))
         pan.delegate = self
         pan.cancelsTouchesInView = false
         pan.delaysTouchesBegan = false
         pan.maximumNumberOfTouches = 1
-        view.addGestureRecognizer(pan)
+        touchOverlay.addGestureRecognizer(pan)
     }
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldReceive touch: UITouch) -> Bool {
-        // Taps on buttons/slider are for those controls, not show/hide.
-        var v = touch.view
-        while let cur = v {
-            if cur is UIControl { return false }
-            v = cur.superview
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        // Pan only begins for vertical-dominant movement, so taps and
+        // button presses are never stolen.
+        if let pan = gestureRecognizer as? UIPanGestureRecognizer {
+            let v = pan.velocity(in: view)
+            return abs(v.y) > abs(v.x)
         }
         return true
     }
@@ -1152,9 +1176,13 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
     private var controlsVisible = true
     private var hideWork: DispatchWorkItem?
     private var externalSubsActive = false
+    private let touchOverlay = UIView()
+    private let centerPlayButton = UIButton(type: .system)
+    private let posterURL: String?
 
-    init(url: URL, title: String, resumeKey: String) {
+    init(url: URL, title: String, resumeKey: String, posterURL: String? = nil) {
         self.url = url; self.titleText = title; self.resumeKey = resumeKey
+        self.posterURL = posterURL
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
     }
@@ -1174,6 +1202,17 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
             videoView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             videoView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             videoView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        // VLCKit's drawable must never eat touches.
+        videoView.isUserInteractionEnabled = false
+        touchOverlay.backgroundColor = .clear
+        touchOverlay.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(touchOverlay)
+        NSLayoutConstraint.activate([
+            touchOverlay.topAnchor.constraint(equalTo: view.topAnchor),
+            touchOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            touchOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            touchOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         let player = VLCMediaPlayer()
         player.drawable = videoView
@@ -1267,7 +1306,18 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
         subtitleLabel.clipsToBounds = true
         subtitleLabel.isUserInteractionEnabled = false
         indicator.isUserInteractionEnabled = false
-        [top, bottom, indicator, subtitleLabel].forEach {
+        centerPlayButton.setImage(UIImage(systemName: "pause.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 34)), for: .normal)
+        centerPlayButton.tintColor = .white
+        centerPlayButton.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        centerPlayButton.layer.cornerRadius = 36
+        centerPlayButton.addAction(UIAction { [weak self] _ in
+            guard let self = self, let p = self.mediaPlayer else { return }
+            if p.isPlaying { p.pause() } else { p.play() }
+            self.updateIcon()
+            self.scheduleHide()
+        }, for: .touchUpInside)
+        [top, bottom, indicator, subtitleLabel, centerPlayButton].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0)
         }
         NSLayoutConstraint.activate([
@@ -1283,23 +1333,25 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
             indicator.heightAnchor.constraint(equalToConstant: 44),
             subtitleLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
             subtitleLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
-            subtitleLabel.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -14)
+            subtitleLabel.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -14),
+            centerPlayButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            centerPlayButton.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            centerPlayButton.widthAnchor.constraint(equalToConstant: 72),
+            centerPlayButton.heightAnchor.constraint(equalToConstant: 72)
         ])
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panGesture(_:)))
         pan.delegate = self
         pan.cancelsTouchesInView = false
         pan.delaysTouchesBegan = false
         pan.maximumNumberOfTouches = 1
-        view.addGestureRecognizer(pan)
+        touchOverlay.addGestureRecognizer(pan)
         let tap = UITapGestureRecognizer(target: self, action: #selector(singleTap))
-        tap.delegate = self
         tap.cancelsTouchesInView = false
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(doubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
-        doubleTap.delegate = self
-        tap.require(toFail: doubleTap)
-        view.addGestureRecognizer(doubleTap)
-        view.addGestureRecognizer(tap)
+        doubleTap.cancelsTouchesInView = false
+        touchOverlay.addGestureRecognizer(doubleTap)
+        touchOverlay.addGestureRecognizer(tap)
         player.play()
         scheduleHide()
         if let pos = ProgressStore.shared.position(for: resumeKey), pos > 10 {
@@ -1315,7 +1367,8 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
                 if !self.isSeeking { self.seekSlider.value = Float(p.position) }
                 self.timeLabel.text = "\(self.fmt(seconds)) / \(self.fmt(dur))"
                 ProgressStore.shared.save(key: self.resumeKey, title: self.titleText,
-                                          seconds: seconds, duration: dur)
+                                          seconds: seconds, duration: dur,
+                                          posterURL: self.posterURL)
             }
             if self.externalSubsActive, SubtitleStore.shared.enabled {
                 let t = seconds - SubtitleStore.shared.delay
@@ -1333,23 +1386,39 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
             applyAspect(aspectMode, announce: false)
         }
     }
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldReceive touch: UITouch) -> Bool {
-        var v = touch.view
-        while let cur = v {
-            if cur is UIControl { return false }
-            v = cur.superview
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if let pan = gestureRecognizer as? UIPanGestureRecognizer {
+            let v = pan.velocity(in: view)
+            return abs(v.y) > abs(v.x)
         }
         return true
     }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // Strip any recognizers VLCKit installed on its drawable and
+        // make sure overlay + bars stay on top.
+        func strip(_ v: UIView) {
+            v.gestureRecognizers?.forEach { v.removeGestureRecognizer($0) }
+            v.isUserInteractionEnabled = false
+            v.subviews.forEach(strip)
+        }
+        strip(videoView)
+        view.bringSubviewToFront(touchOverlay)
+        view.bringSubviewToFront(topBar)
+        view.bringSubviewToFront(bottomBar)
+        view.bringSubviewToFront(centerPlayButton)
+        view.bringSubviewToFront(subtitleLabel)
+        view.bringSubviewToFront(indicator)
+    }
     private func setControlsVisible(_ visible: Bool) {
         controlsVisible = visible
-        [topBar, bottomBar].forEach {
+        [topBar, bottomBar, centerPlayButton].forEach {
             $0.isUserInteractionEnabled = visible
         }
         UIView.animate(withDuration: 0.25) {
             self.topBar.alpha = visible ? 1 : 0
             self.bottomBar.alpha = visible ? 1 : 0
+            self.centerPlayButton.alpha = visible ? 1 : 0
         }
         if visible { scheduleHide() } else { hideWork?.cancel() }
     }
@@ -1489,6 +1558,8 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
         let name = (mediaPlayer?.isPlaying == true) ? "pause.fill" : "play.fill"
         playButton.setImage(UIImage(systemName: name,
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 30)), for: .normal)
+        centerPlayButton.setImage(UIImage(systemName: name,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 34)), for: .normal)
     }
     @objc private func sliderChanged() { isSeeking = true }
     @objc private func sliderEnded() {
