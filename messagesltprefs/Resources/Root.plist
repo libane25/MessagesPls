@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>title</key>
+	<string>MessagesLT</string>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Media trim limit</string>
+			<key>footerText</key>
+			<string>A limit of 0 seconds matches the iMessage limit for SMS too — the original MessagesPls behaviour. Set a higher value for a custom limit in seconds. Changes apply to new trim sessions; restart Messages if needed.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.libane25.messageslt</string>
+			<key>key</key>
+			<string>enabled</string>
+			<key>label</key>
+			<string>Enabled</string>
+			<key>PostNotification</key>
+			<string>com.libane25.messageslt/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.libane25.messageslt</string>
+			<key>key</key>
+			<string>trimLimitSeconds</string>
+			<key>label</key>
+			<string>Trim limit (seconds)</string>
+			<key>min</key>
+			<integer>0</integer>
+			<key>max</key>
+			<integer>600</integer>
+			<key>showValue</key>
+			<true/>
+			<key>PostNotification</key>
+			<string>com.libane25.messageslt/prefsChanged</string>
+		</dict>
+	</array>
+</dict>
+</plist>
