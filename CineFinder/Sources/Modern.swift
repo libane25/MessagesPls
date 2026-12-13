@@ -459,6 +459,7 @@ final class CinePlayerViewController: UIViewController,
     private let controls = UIView()
     private let topBar = UIStackView()
     private let bottomBar = UIStackView()
+    private let centerBar = UIStackView()
     private let playButton = UIButton(type: .system)
     private let seekSlider = UISlider()
     private let timeLabel = makeLabel("0:00 / 0:00", size: 12, weight: .semibold)
@@ -552,7 +553,7 @@ final class CinePlayerViewController: UIViewController,
         return b
     }
     private func buildControls() {
-        controls.backgroundColor = UIColor.black.withAlphaComponent(0.25)
+        controls.backgroundColor = UIColor.black.withAlphaComponent(0.12)
         controls.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(controls)
         NSLayoutConstraint.activate([
@@ -561,16 +562,19 @@ final class CinePlayerViewController: UIViewController,
             controls.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             controls.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
-        let close = iconButton("xmark")
+
+        // Compact top navigation, matching the portrait reference.
+        let close = iconButton("chevron.left", size: 19)
         close.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
-        let titleLabel = makeLabel(titleText, size: 16, weight: .bold)
+        let titleLabel = makeLabel(titleText, size: 14, weight: .semibold)
         titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
         let airplay = AVRoutePickerView()
         airplay.tintColor = .white
         airplay.activeTintColor = Theme.accent
-        airplay.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        airplay.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        let pip = iconButton("pip.enter")
+        airplay.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        airplay.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        let pip = iconButton("pip.enter", size: 18)
         pip.addAction(UIAction { [weak self] _ in
             if self?.pipController?.isPictureInPictureActive == true {
                 self?.pipController?.stopPictureInPicture()
@@ -578,11 +582,19 @@ final class CinePlayerViewController: UIViewController,
                 self?.pipController?.startPictureInPicture()
             }
         }, for: .touchUpInside)
+        let aspect = iconButton("rectangle.inset.filled", size: 17)
+        aspect.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.aspectFill.toggle()
+            self.playerLayer.videoGravity = self.aspectFill ? .resizeAspectFill : .resizeAspect
+            self.showIndicator(self.aspectFill ? "Fill screen" : "Fit screen")
+        }, for: .touchUpInside)
         let speed = UIButton(type: .system)
         speed.setTitle("1×", for: .normal)
         speed.setTitleColor(.white, for: .normal)
-        speed.titleLabel?.font = .systemFont(ofSize: 15, weight: .bold)
-        speed.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        speed.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
+        speed.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        speed.heightAnchor.constraint(equalToConstant: 40).isActive = true
         speed.addAction(UIAction { [weak self, weak speed] _ in
             guard let self = self else { return }
             self.rateIndex = (self.rateIndex + 1) % self.rates.count
@@ -591,37 +603,62 @@ final class CinePlayerViewController: UIViewController,
             speed?.setTitle(rate == 1 ? "1×" : "\(rate)×", for: .normal)
             self.showIndicator("Speed \(rate)×")
         }, for: .touchUpInside)
-        let aspect = iconButton("aspectratio")
-        aspect.addAction(UIAction { [weak self] _ in
-            guard let self = self else { return }
-            self.aspectFill.toggle()
-            self.playerLayer.videoGravity = self.aspectFill ? .resizeAspectFill : .resizeAspect
-            self.showIndicator(self.aspectFill ? "Fill screen" : "Fit screen")
-        }, for: .touchUpInside)
-        let subs = iconButton("captions.bubble")
-        subs.addAction(UIAction { [weak self] _ in self?.subtitleMenu() }, for: .touchUpInside)
 
-        topBar.axis = .horizontal; topBar.spacing = 4; topBar.alignment = .center
-        [close, titleLabel, UIView(), subs, aspect, speed, airplay, pip]
+        topBar.axis = .horizontal
+        topBar.spacing = 3
+        topBar.alignment = .center
+        [close, titleLabel, UIView(), airplay, aspect, speed, pip]
             .forEach { topBar.addArrangedSubview($0) }
 
+        // Large, simple centre transport controls.
+        let back = iconButton("gobackward.10", size: 27)
+        back.addAction(UIAction { [weak self] _ in self?.seek(by: -10); self?.showIndicator("−10s") }, for: .touchUpInside)
+        let forward = iconButton("goforward.10", size: 27)
+        forward.addAction(UIAction { [weak self] _ in self?.seek(by: 10); self?.showIndicator("+10s") }, for: .touchUpInside)
         playButton.setImage(UIImage(systemName: "pause.fill",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 30)), for: .normal)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 27, weight: .medium)), for: .normal)
         playButton.tintColor = .white
-        playButton.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        playButton.widthAnchor.constraint(equalToConstant: 58).isActive = true
+        playButton.heightAnchor.constraint(equalToConstant: 58).isActive = true
         playButton.addAction(UIAction { [weak self] _ in self?.togglePlay() }, for: .touchUpInside)
-        let back = iconButton("gobackward.10", size: 26)
-        back.addAction(UIAction { [weak self] _ in self?.seek(by: -10) }, for: .touchUpInside)
-        let fwd = iconButton("goforward.10", size: 26)
-        fwd.addAction(UIAction { [weak self] _ in self?.seek(by: 10) }, for: .touchUpInside)
-        seekSlider.minimumValue = 0; seekSlider.maximumValue = 1
-        seekSlider.minimumTrackTintColor = Theme.accent
+        centerBar.axis = .horizontal
+        centerBar.spacing = 27
+        centerBar.alignment = .center
+        [back, playButton, forward].forEach { centerBar.addArrangedSubview($0) }
+
+        // Timeline sits above the compact bottom toolbar.
+        seekSlider.minimumValue = 0
+        seekSlider.maximumValue = 1
+        seekSlider.minimumTrackTintColor = UIColor(red: 0.35, green: 0.62, blue: 1, alpha: 1)
+        seekSlider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.28)
         seekSlider.addTarget(self, action: #selector(sliderChanged), for: .valueChanged)
         seekSlider.addTarget(self, action: #selector(sliderEnded),
                              for: [.touchUpInside, .touchUpOutside, .touchCancel])
-        bottomBar.axis = .horizontal; bottomBar.spacing = 8; bottomBar.alignment = .center
-        [playButton, back, fwd, seekSlider, timeLabel]
-            .forEach { bottomBar.addArrangedSubview($0) }
+        timeLabel.textColor = UIColor.white.withAlphaComponent(0.82)
+        let timeline = UIStackView(arrangedSubviews: [seekSlider, timeLabel])
+        timeline.axis = .horizontal
+        timeline.spacing = 9
+        timeline.alignment = .center
+
+        // Bottom controls: quality, subtitles and settings.
+        let quality = UIButton(type: .system)
+        quality.setImage(UIImage(systemName: "4k.tv"), for: .normal)
+        quality.setTitle(" 1080P", for: .normal)
+        quality.tintColor = .white
+        quality.setTitleColor(.white, for: .normal)
+        quality.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
+        quality.addAction(UIAction { [weak self] _ in self?.showIndicator("Quality is selected by the stream") }, for: .touchUpInside)
+
+        let subs = iconButton("captions.bubble", size: 19)
+        subs.addAction(UIAction { [weak self] _ in self?.subtitleMenu() }, for: .touchUpInside)
+
+        let settings = iconButton("gearshape", size: 19)
+        settings.addAction(UIAction { [weak self] _ in self?.playerSettingsMenu() }, for: .touchUpInside)
+
+        bottomBar.axis = .horizontal
+        bottomBar.spacing = 18
+        bottomBar.alignment = .center
+        [quality, subs, settings].forEach { bottomBar.addArrangedSubview($0) }
 
         subtitleLabel.numberOfLines = 0
         subtitleLabel.textAlignment = .center
@@ -630,13 +667,13 @@ final class CinePlayerViewController: UIViewController,
         subtitleLabel.backgroundColor = UIColor.black.withAlphaComponent(0.55)
         subtitleLabel.layer.cornerRadius = 6
         subtitleLabel.clipsToBounds = true
+
         indicator.textAlignment = .center
-        indicator.backgroundColor = UIColor.black.withAlphaComponent(0.6)
+        indicator.backgroundColor = UIColor.black.withAlphaComponent(0.68)
         indicator.layer.cornerRadius = 10
         indicator.clipsToBounds = true
         indicator.alpha = 0
 
-        // Hidden MPVolumeView: its slider controls system volume.
         let volumeView = MPVolumeView(frame: CGRect(x: -100, y: -100, width: 10, height: 10))
         volumeView.alpha = 0.01
         view.addSubview(volumeView)
@@ -644,27 +681,51 @@ final class CinePlayerViewController: UIViewController,
             self?.volumeSlider = volumeView.subviews.compactMap { $0 as? UISlider }.first
         }
 
-        [topBar, bottomBar, subtitleLabel, indicator, spinner].forEach {
+        [topBar, centerBar, timeline, bottomBar, subtitleLabel, indicator, spinner].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             controls.addSubview($0)
         }
         NSLayoutConstraint.activate([
-            topBar.topAnchor.constraint(equalTo: controls.safeAreaLayoutGuide.topAnchor, constant: 4),
-            topBar.leadingAnchor.constraint(equalTo: controls.leadingAnchor, constant: 8),
-            topBar.trailingAnchor.constraint(equalTo: controls.trailingAnchor, constant: -8),
-            bottomBar.leadingAnchor.constraint(equalTo: controls.leadingAnchor, constant: 12),
-            bottomBar.trailingAnchor.constraint(equalTo: controls.trailingAnchor, constant: -12),
-            bottomBar.bottomAnchor.constraint(equalTo: controls.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+            topBar.topAnchor.constraint(equalTo: controls.safeAreaLayoutGuide.topAnchor, constant: 3),
+            topBar.leadingAnchor.constraint(equalTo: controls.leadingAnchor, constant: 7),
+            topBar.trailingAnchor.constraint(equalTo: controls.trailingAnchor, constant: -7),
+            centerBar.centerXAnchor.constraint(equalTo: controls.centerXAnchor),
+            centerBar.centerYAnchor.constraint(equalTo: controls.centerYAnchor),
+            timeline.leadingAnchor.constraint(equalTo: controls.leadingAnchor, constant: 14),
+            timeline.trailingAnchor.constraint(equalTo: controls.trailingAnchor, constant: -14),
+            timeline.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -7),
+            bottomBar.leadingAnchor.constraint(equalTo: controls.leadingAnchor, constant: 18),
+            bottomBar.bottomAnchor.constraint(equalTo: controls.safeAreaLayoutGuide.bottomAnchor, constant: -7),
             subtitleLabel.leadingAnchor.constraint(equalTo: controls.leadingAnchor, constant: 24),
             subtitleLabel.trailingAnchor.constraint(equalTo: controls.trailingAnchor, constant: -24),
-            subtitleLabel.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -14),
+            subtitleLabel.bottomAnchor.constraint(equalTo: timeline.topAnchor, constant: -14),
             indicator.centerXAnchor.constraint(equalTo: controls.centerXAnchor),
-            indicator.centerYAnchor.constraint(equalTo: controls.centerYAnchor),
+            indicator.centerYAnchor.constraint(equalTo: controls.centerYAnchor, constant: 65),
             indicator.widthAnchor.constraint(greaterThanOrEqualToConstant: 150),
-            indicator.heightAnchor.constraint(equalToConstant: 44),
+            indicator.heightAnchor.constraint(equalToConstant: 40),
             spinner.centerXAnchor.constraint(equalTo: controls.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: controls.centerYAnchor)
         ])
+    }
+
+    private func playerSettingsMenu() {
+        let sheet = UIAlertController(title: "Player settings", message: "Swipe vertically on the left side to adjust brightness, or on the right side to adjust volume.", preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Subtitles", style: .default) { [weak self] _ in self?.subtitleMenu() })
+        sheet.addAction(UIAlertAction(title: "Fit / Fill screen", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            self.aspectFill.toggle()
+            self.playerLayer.videoGravity = self.aspectFill ? .resizeAspectFill : .resizeAspect
+            self.showIndicator(self.aspectFill ? "Fill screen" : "Fit screen")
+        })
+        sheet.addAction(UIAlertAction(title: "Playback speed", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            self.rateIndex = (self.rateIndex + 1) % self.rates.count
+            self.player.rate = self.rates[self.rateIndex]
+            self.showIndicator("Speed \(self.rates[self.rateIndex])×")
+        })
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = view
+        present(sheet, animated: true)
     }
     private func buildGestures() {
         let tap = UITapGestureRecognizer(target: self, action: #selector(singleTap))
