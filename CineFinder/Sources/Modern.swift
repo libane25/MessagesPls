@@ -624,8 +624,8 @@ final class CinePlayerViewController: UIViewController,
     private var hideWork: DispatchWorkItem?
     private var isSeeking = false
     private enum AspectMode: String, CaseIterable { case fit = "Fit", fill = "Fill", stretch = "Stretch", original = "Original", ratio169 = "16:9", ratio43 = "4:3" }
-    private var aspectMode: AspectMode = AspectMode(rawValue: UserDefaults.standard.string(forKey: "CineFinder.aspectMode") ?? "") ?? .fit
-    private var aspectAppliedAfterStart = false
+    private var aspectMode: AspectMode = AspectMode(rawValue: UserDefaults.standard.string(forKey: "CineFinder.aspectMode") ?? "Fit") ?? .fit
+    private var lastAspectBounds: CGRect = .zero
     private var rates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
     private var rateIndex = 2
 
@@ -668,6 +668,7 @@ final class CinePlayerViewController: UIViewController,
         playerLayer.videoGravity = .resizeAspect
         playerLayer.frame = view.bounds
         view.layer.addSublayer(playerLayer)
+        applyAspect(aspectMode, announce: false)
 
         if let pos = ProgressStore.shared.position(for: resumeKey), pos > 10 {
             player.seek(to: CMTime(seconds: pos, preferredTimescale: 600))
@@ -688,10 +689,6 @@ final class CinePlayerViewController: UIViewController,
             guard seconds.isFinite else { return }
             let dur = self.player.currentItem?.duration.seconds ?? 0
             if dur.isFinite, dur > 0 {
-                if !self.aspectAppliedAfterStart {
-                    self.aspectAppliedAfterStart = true
-                    self.applyAspect(self.aspectMode, announce: false)
-                }
                 if !self.isSeeking {
                     self.seekSlider.value = Float(seconds / dur)
                 }
@@ -707,14 +704,18 @@ final class CinePlayerViewController: UIViewController,
             self.subtitleLabel.isHidden = (self.subtitleLabel.text ?? "").isEmpty
             self.updatePlayIcon()
         }
-        applyAspect(aspectMode, announce: false)
         spinner.startAnimating()
         player.play()
         scheduleHide()
     }
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        layoutPlayerLayer()
+        if view.bounds != lastAspectBounds {
+            lastAspectBounds = view.bounds
+            applyAspect(aspectMode, announce: false)
+        } else {
+            layoutPlayerLayer()
+        }
     }
     private func layoutPlayerLayer() {
         guard let layer = playerLayer else { return }
@@ -805,14 +806,17 @@ final class CinePlayerViewController: UIViewController,
                 self?.pipController?.startPictureInPicture()
             }
         }, for: .touchUpInside)
-        let aspect = aspectButton
-        aspect.setTitle(aspectMode.rawValue, for: .normal)
-        aspect.setTitleColor(.white, for: .normal)
-        aspect.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-        aspect.widthAnchor.constraint(equalToConstant: 62).isActive = true
-        aspect.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        aspect.accessibilityLabel = "Aspect ratio"
-        aspect.addAction(UIAction { [weak self] _ in self?.aspectMenu(source: aspect) }, for: .touchUpInside)
+        aspectButton.setImage(UIImage(systemName: "rectangle.inset.filled",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15)), for: .normal)
+        aspectButton.setTitle(aspectMode.rawValue, for: .normal)
+        aspectButton.tintColor = .white
+        aspectButton.setTitleColor(.white, for: .normal)
+        aspectButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        aspectButton.accessibilityLabel = "Aspect ratio"
+        aspectButton.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.aspectMenu(source: self.aspectButton)
+        }, for: .touchUpInside)
         let speed = UIButton(type: .system)
         speed.setTitle("1×", for: .normal)
         speed.setTitleColor(.white, for: .normal)
@@ -831,7 +835,7 @@ final class CinePlayerViewController: UIViewController,
         topBar.axis = .horizontal
         topBar.spacing = 3
         topBar.alignment = .center
-        [close, titleLabel, UIView(), airplay, aspect, speed, pip]
+        [close, titleLabel, UIView(), airplay, aspectButton, speed, pip]
             .forEach { topBar.addArrangedSubview($0) }
 
         // Large, simple centre transport controls.
@@ -940,26 +944,28 @@ final class CinePlayerViewController: UIViewController,
         ])
     }
 
-    // Semantics match VLC player: Fit=whole video, Fill=crop to screen,
-    // Stretch=distort, Original=native size (capped), 16:9/4:3=crop to ratio.
     private func applyAspect(_ mode: AspectMode, announce: Bool = true) {
         aspectMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: "CineFinder.aspectMode")
         aspectButton.setTitle(mode.rawValue, for: .normal)
+        guard playerLayer != nil else { return }
         switch mode {
-        case .fit, .original: playerLayer.videoGravity = .resizeAspect
-        case .fill, .ratio169, .ratio43: playerLayer.videoGravity = .resizeAspectFill
+        // Ratio modes letterbox into a 16:9 / 4:3 frame (layoutPlayerLayer)
+        // with the whole picture visible — same semantics as VLC crop+fit.
+        case .fit, .original, .ratio169, .ratio43: playerLayer.videoGravity = .resizeAspect
+        case .fill: playerLayer.videoGravity = .resizeAspectFill
         case .stretch: playerLayer.videoGravity = .resize
         }
         layoutPlayerLayer()
-        if announce { showIndicator("Aspect: \(mode.rawValue)") }
-        scheduleHide()
+        if announce {
+            showIndicator("Aspect: \(mode.rawValue)")
+            scheduleHide()
+        }
     }
     private func aspectMenu(source: UIView?) {
-        let sheet = UIAlertController(title: "Aspect ratio", message: "Fit = whole video · Fill/16:9/4:3 = crop · Stretch = distort · Original = native size.", preferredStyle: .actionSheet)
+        let sheet = UIAlertController(title: "Aspect ratio", message: "Choose how the video fits your screen.", preferredStyle: .actionSheet)
         for mode in AspectMode.allCases {
-            let label = (mode == .fill || mode == .ratio169 || mode == .ratio43) ? "\(mode.rawValue) (crop)" : mode.rawValue
-            let title = mode == aspectMode ? "✓ \(label)" : label
+            let title = mode == aspectMode ? "✓ \(mode.rawValue)" : mode.rawValue
             sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
                 self?.applyAspect(mode)
             })
@@ -1181,8 +1187,7 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
     private let playButton = UIButton(type: .system)
     private let aspectButton = UIButton(type: .system)
     private var aspectMode = UserDefaults.standard.string(forKey: "CineFinder.aspectMode") ?? "Fit"
-    private var lastAspectBounds = CGSize.zero
-    private var aspectAppliedAfterStart = false
+    private var lastAspectBounds: CGRect = .zero
     private let seekSlider = UISlider()
     private let timeLabel = makeLabel("0:00 / 0:00", size: 12, weight: .semibold)
     private let indicator = makeLabel("", size: 15, weight: .bold)
@@ -1370,8 +1375,12 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
         doubleTap.cancelsTouchesInView = false
         touchOverlay.addGestureRecognizer(doubleTap)
         touchOverlay.addGestureRecognizer(tap)
-        applyAspect(aspectMode, announce: false)
         player.play()
+        applyAspect(aspectMode, announce: false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self = self else { return }
+            self.applyAspect(self.aspectMode, announce: false)
+        }
         scheduleHide()
         if let pos = ProgressStore.shared.position(for: resumeKey), pos > 10 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
@@ -1383,10 +1392,6 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
             let seconds = Double(p.time.intValue) / 1000.0
             let dur = Double(p.media?.length.intValue ?? 0) / 1000.0
             if dur > 0 {
-                if !self.aspectAppliedAfterStart {
-                    self.aspectAppliedAfterStart = true
-                    self.applyAspect(self.aspectMode, announce: false)
-                }
                 if !self.isSeeking { self.seekSlider.value = Float(p.position) }
                 self.timeLabel.text = "\(self.fmt(seconds)) / \(self.fmt(dur))"
                 ProgressStore.shared.save(key: self.resumeKey, title: self.titleText,
@@ -1405,8 +1410,8 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
     }
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if view.bounds.size != lastAspectBounds {
-            lastAspectBounds = view.bounds.size
+        if view.bounds != lastAspectBounds {
+            lastAspectBounds = view.bounds
             applyAspect(aspectMode, announce: false)
         }
     }
@@ -1477,9 +1482,6 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
         while b != 0 { let r = a % b; a = b; b = r }
         return (w / max(a, 1), h / max(a, 1))
     }
-    // Deterministic per mode via videoFitMode + crop + aspect + scale:
-    // Fit=smaller/no crop, Fill=larger+crop screen, Stretch=larger+aspect
-    // screen (distort), Original=none+scale 1, 16:9/4:3=smaller+crop ratio.
     private func applyAspect(_ option: String, announce: Bool = true) {
         aspectMode = option
         UserDefaults.standard.set(option, forKey: "CineFinder.aspectMode")
@@ -1487,58 +1489,59 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
         guard let p = mediaPlayer else { return }
         switch option {
         case "Fill":
-            p.videoFitMode = .larger
             p.videoAspectRatio = nil
-            let r = screenRatioParts()
-            p.setCropRatioWithNumerator(UInt32(r.0), denominator: UInt32(r.1))
+            let r = screenRatioParts(); p.setCropRatioWithNumerator(UInt32(r.0), denominator: UInt32(r.1))
             p.scaleFactor = 0
-        case "Stretch":
             p.videoFitMode = .larger
+        case "Stretch":
             p.setCropRatioWithNumerator(0, denominator: 0)
             p.videoAspectRatio = screenRatioString()
             p.scaleFactor = 0
+            p.videoFitMode = .larger
         case "16:9":
+            p.videoAspectRatio = nil; p.setCropRatioWithNumerator(16, denominator: 9); p.scaleFactor = 0
             p.videoFitMode = .smaller
-            p.videoAspectRatio = nil
-            p.setCropRatioWithNumerator(16, denominator: 9)
-            p.scaleFactor = 0
         case "4:3":
+            p.videoAspectRatio = nil; p.setCropRatioWithNumerator(4, denominator: 3); p.scaleFactor = 0
             p.videoFitMode = .smaller
-            p.videoAspectRatio = nil
-            p.setCropRatioWithNumerator(4, denominator: 3)
-            p.scaleFactor = 0
         case "Original":
+            p.setCropRatioWithNumerator(0, denominator: 0); p.videoAspectRatio = nil; p.scaleFactor = 1
             p.videoFitMode = VLCMediaPlayer.VideoFitMode.none
-            p.setCropRatioWithNumerator(0, denominator: 0)
-            p.videoAspectRatio = nil
-            p.scaleFactor = 1
         default: // Fit
-            aspectMode = "Fit"
+            p.setCropRatioWithNumerator(0, denominator: 0); p.videoAspectRatio = nil; p.scaleFactor = 0
             p.videoFitMode = .smaller
-            p.setCropRatioWithNumerator(0, denominator: 0)
-            p.videoAspectRatio = nil
-            p.scaleFactor = 0
         }
-        aspectButton.setTitle(aspectMode, for: .normal)
-        if announce { showIndicator("Aspect: " + aspectMode) }
+        if announce { showIndicator("Aspect: " + option) }
     }
     private func subtitleMenu() {
+        scheduleHide()
         let store = SubtitleStore.shared
+        let names = mediaPlayer?.media?.textTracks.map { $0.trackDescription ?? $0.language ?? "Subtitle track" } ?? []
+        let current = -1
         let sheet = UIAlertController(
             title: "Subtitles",
-            message: store.cues.isEmpty
-                ? "No subtitles loaded. Load an .srt/.vtt file, or pick a language on the title page."
-                : "\(store.label ?? "Loaded") · Size \(Int(store.fontSize)) · Delay \(String(format: "%.1f", store.delay))s",
+            message: externalSubsActive
+                ? "File: \(store.label ?? "") · Size \(Int(store.fontSize)) · Delay \(String(format: "%.1f", store.delay))s"
+                : (names.isEmpty ? "No embedded subtitle tracks. Load an .srt/.vtt file."
+                                 : "Embedded tracks in this file:"),
             preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Off", style: .default) { [weak self] _ in
+            self?.externalSubsActive = false
+            store.enabled = false
+            self?.subtitleLabel.text = nil
+        })
+        for (i, name) in names.enumerated() {
+            let mark = (!externalSubsActive && i == current) ? "✓ " : ""
+            sheet.addAction(UIAlertAction(title: mark + name, style: .default) { [weak self] _ in
+                self?.externalSubsActive = false
+                self?.subtitleLabel.text = nil
+                self?.showIndicator("Embedded track: " + name)
+            })
+        }
         sheet.addAction(UIAlertAction(title: "Load subtitle file (.srt/.vtt)…", style: .default) { [weak self] _ in
             guard let self = self else { return }
             presentSubtitlePicker(from: self)
         })
-        if !store.cues.isEmpty {
-            sheet.addAction(UIAlertAction(
-                title: store.enabled ? "Turn subtitles off" : "Turn subtitles on",
-                style: .default) { _ in store.enabled.toggle() })
-        }
         sheet.addAction(UIAlertAction(title: "Bigger text", style: .default) { [weak self] _ in
             store.fontSize = min(30, store.fontSize + 2)
             self?.subtitleLabel.font = .systemFont(ofSize: store.fontSize, weight: .semibold)
@@ -1547,15 +1550,8 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
             store.fontSize = max(12, store.fontSize - 2)
             self?.subtitleLabel.font = .systemFont(ofSize: store.fontSize, weight: .semibold)
         })
-        sheet.addAction(UIAlertAction(title: "Delay +0.5s", style: .default) { _ in
-            store.delay += 0.5
-        })
-        sheet.addAction(UIAlertAction(title: "Delay −0.5s", style: .default) { _ in
-            store.delay -= 0.5
-        })
-        sheet.addAction(UIAlertAction(title: "Reset delay", style: .default) { _ in
-            store.delay = 0
-        })
+        sheet.addAction(UIAlertAction(title: "Delay +0.5s", style: .default) { _ in store.delay += 0.5 })
+        sheet.addAction(UIAlertAction(title: "Delay −0.5s", style: .default) { _ in store.delay -= 0.5 })
         sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         sheet.popoverPresentationController?.sourceView = view
         present(sheet, animated: true)
@@ -1565,26 +1561,84 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
         handleSubtitlePick(urls, owner: self)
     }
     func subtitleFileLoaded(_ ok: Bool, name: String) {
+        if ok {
+            externalSubsActive = true
+            
+        }
         showIndicator(ok ? "Subtitles: \(name)" : "Could not read that subtitle file")
         scheduleHide()
     }
-    private func close() {
-        if pipController?.isPictureInPictureActive == true {
-            pipController?.stopPictureInPicture()
+
+    @objc private func chooseAspect() {
+        let options = ["Fit", "Fill", "Stretch", "Original", "16:9", "4:3"]
+        let sheet = UIAlertController(title: "Aspect ratio", message: "Choose how the video fits the screen.", preferredStyle: .actionSheet)
+        for option in options {
+            sheet.addAction(UIAlertAction(title: option == aspectMode ? "✓ " + option : option, style: .default) { [weak self] _ in
+                self?.applyAspect(option)
+                self?.scheduleHide()
+            })
         }
-        player.pause()
-        dismiss(animated: true)
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = aspectButton
+        sheet.popoverPresentationController?.sourceRect = aspectButton.bounds
+        present(sheet, animated: true)
     }
-    func pictureInPictureControllerWillStartPictureInPicture(
-        _ controller: AVPictureInPictureController) {
-        setControlsVisible(false)
+    private func fmt(_ s: Double) -> String {
+        let total = max(0, Int(s))
+        if total >= 3600 {
+            return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+        }
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
-    func pictureInPictureControllerDidStopPictureInPicture(
-        _ controller: AVPictureInPictureController) {
-        setControlsVisible(true)
+    private func updateIcon() {
+        let name = (mediaPlayer?.isPlaying == true) ? "pause.fill" : "play.fill"
+        playButton.setImage(UIImage(systemName: name,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 30)), for: .normal)
+        centerPlayButton.setImage(UIImage(systemName: name,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 34)), for: .normal)
+    }
+    @objc private func sliderChanged() { isSeeking = true }
+    @objc private func sliderEnded() {
+        mediaPlayer?.position = Double(seekSlider.value)
+        isSeeking = false
+        scheduleHide()
+    }
+    private var panStartValue: Float = 0
+    private var panIsBrightness = true
+    @objc private func panGesture(_ gesture: UIPanGestureRecognizer) {
+        let location = gesture.location(in: view)
+        switch gesture.state {
+        case .began:
+            panIsBrightness = location.x < view.bounds.width / 2
+            panStartValue = panIsBrightness
+                ? Float(UIScreen.main.brightness)
+                : (volumeSlider?.value ?? AVAudioSession.sharedInstance().outputVolume)
+        case .changed:
+            let translation = gesture.translation(in: view)
+            // Only vertical-dominant pans adjust brightness/volume; anything
+            // else (taps, button presses, horizontal moves) is left alone.
+            guard abs(translation.y) > 12, abs(translation.y) > abs(translation.x) else { return }
+            let delta = Float(-translation.y / max(view.bounds.height, 1)) * 1.2
+            let value = min(1, max(0, panStartValue + delta))
+            if panIsBrightness {
+                UIScreen.main.brightness = CGFloat(value)
+                showIndicator("☀ \(Int(value * 100))%")
+            } else {
+                volumeSlider?.value = value
+                volumeSlider?.sendActions(for: .valueChanged)
+                showIndicator("🔊 \(Int(value * 100))%")
+            }
+        default: break
+        }
+    }
+    private func showIndicator(_ text: String) {
+        indicator.text = text
+        indicator.alpha = 1
+        UIView.animate(withDuration: 0.6, delay: 0.7, options: []) {
+            self.indicator.alpha = 0
+        }
     }
 }
-
 #endif
 
 // MARK: - EPG (XMLTV)
