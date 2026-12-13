@@ -91,7 +91,8 @@ static void MPLOpenFiles(id sender) {
         MPLLog(@"[MessagesPls] Files action added to app menu");
     }
     CGFloat h=48, inset=12;
-    UIView *menuView=((UIViewController *)self).view;\n    button.frame=CGRectMake(inset,MAX(0,menuView.bounds.size.height-h-inset),menuView.bounds.size.width-inset*2,h);
+    UIView *menuView=((UIViewController *)self).view;
+    button.frame=CGRectMake(inset,MAX(0,menuView.bounds.size.height-h-inset),menuView.bounds.size.width-inset*2,h);
     button.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleTopMargin;
 }
 %new
