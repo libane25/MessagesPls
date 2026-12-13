@@ -31,6 +31,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             self?.rebuildTabs()
         }
         EpisodeNotifier.checkFavorites()
+        _ = DownloadManager.shared
         if AppSettings.hasPIN {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 self?.presentPINLock()
@@ -64,6 +65,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         lock.isModalInPresentation = true
         lock.onUnlock = { [weak self] in self?.pinPresented = false }
         root.present(lock, animated: false)
+    }
+    func application(_ application: UIApplication,
+                     handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        DownloadManager.shared.backgroundCompletionHandler = completionHandler
     }
     func applicationDidEnterBackground(_ application: UIApplication) {
         CloudSync.push()
@@ -1494,92 +1500,27 @@ final class DetailViewController: UIViewController {
                     if seen.contains(lang) || shown >= 12 { continue }
                     guard let subURL = sub["url"] as? String else { continue }
                     seen.insert(lang); shown += 1
-                    let b = UIButton(type: .system)
-                    b.setTitle("💬  \(lang.uppercased()) — use in player", for: .normal)
-                    b.setTitleColor(.white, for: .normal)
-                    b.titleLabel?.font = .systemFont(ofSize: 15)
-                    b.contentHorizontalAlignment = .leading
-                    b.backgroundColor = Theme.card
-                    b.layer.cornerRadius = 8
-                    b.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
-                    b.addAction(UIAction { [weak self] _ in
-                        self?.downloadSubtitle(urlString: subURL, lang: lang)
-                    }, for: .touchUpInside)
-                    self.subsStack.addArrangedSubview(b)
-                }
-                if shown == 0 {
-                    self.subsStack.addArrangedSubview(
-                        makeLabel("No subtitles found.", size: 14, color: Theme.secondary))
-                }
-            }
-        }.resume()
-    }
-    private func downloadSubtitle(urlString: String, lang: String) {
-        guard let url = URL(string: urlString) else { return }
-        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-            let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            let cues = parseSRT(text)
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                if cues.isEmpty {
-                    let a = UIAlertController(title: "Subtitles",
-                        message: "Could not load that subtitle file.", preferredStyle: .alert)
-                    a.addAction(UIAlertAction(title: "OK", style: .default))
-                    self.present(a, animated: true)
-                } else {
-                    SubtitleStore.shared.cues = cues
-                    SubtitleStore.shared.label = lang
-                    let a = UIAlertController(title: "Subtitles ready",
-                        message: "\(lang.uppercased()) subtitles will show in the player for this title.",
-                        preferredStyle: .alert)
-                    a.addAction(UIAlertAction(title: "OK", style: .default))
-                    self.present(a, animated: true)
-                }
-            }
-        }.resume()
-    }
-    private func loadSimilar() {
-        guard let genre = item.genres.first else {
-            similarHeading.isHidden = true; similarStack.isHidden = true; return
-        }
-        StremioClient.shared.genre(genre) { [weak self] r in
-            guard let self = self, case .success(let items) = r else { return }
-            let similar = items.filter { $0.id != self.item.id }.prefix(10)
-            self.similarHeading.isHidden = similar.isEmpty
-            self.similarStack.isHidden = similar.isEmpty
-            self.similarStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-            let scroll = UIScrollView()
-            scroll.showsHorizontalScrollIndicator = false
-            let rowStack = UIStackView()
-            rowStack.axis = .horizontal; rowStack.spacing = 12; rowStack.alignment = .top
-            rowStack.translatesAutoresizingMaskIntoConstraints = false
-            scroll.addSubview(rowStack)
-            NSLayoutConstraint.activate([
-                rowStack.topAnchor.constraint(equalTo: scroll.topAnchor),
-                rowStack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
-                rowStack.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
-                rowStack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
-                rowStack.heightAnchor.constraint(equalTo: scroll.heightAnchor)
-            ])
-            scroll.heightAnchor.constraint(equalToConstant: 232).isActive = true
-            for sim in similar {
-                let posterView = UIImageView()
-                posterView.contentMode = .scaleAspectFill
-                posterView.clipsToBounds = true
-                posterView.layer.cornerRadius = 12
-                posterView.backgroundColor = Theme.card
-                posterView.widthAnchor.constraint(equalToConstant: 118).isActive = true
-                posterView.heightAnchor.constraint(equalToConstant: 177).isActive = true
-                ImageLoader.shared.load(sim.poster, into: posterView)
-                let simTitle = makeLabel(sim.name, size: 12, weight: .semibold)
-                simTitle.numberOfLines = 2
-                let rating = sim.ratingText.map { "★ \($0)" } ?? ""
-                let simMeta = makeLabel([sim.yearText ?? "", rating]
-                    .filter { !$0.isEmpty }.joined(separator: " · "),
-                    size: 11, color: Theme.secondary)
-                let card = UIStackView(arrangedSubviews: [posterView, simTitle, simMeta])
-                card.axis = .vertical; card.spacing = 4
-                card.widthAnchor.constraint(equalToConstant: 118).isActive = true
+                    // Label-based row: multiline button titles overlapped rows.
+                let titleLabel = makeLabel("▶  \(stream.displayTitle)", size: 14)
+                titleLabel.numberOfLines = 3
+                titleLabel.lineBreakMode = .byTruncatingTail
+                let kindLabel = makeLabel(stream.kindText, size: 12, color: Theme.secondary)
+                kindLabel.numberOfLines = 2
+                kindLabel.lineBreakMode = .byTruncatingTail
+                let textStack = UIStackView(arrangedSubviews: [titleLabel, kindLabel])
+                textStack.axis = .vertical; textStack.spacing = 3
+                textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                let card = UIView()
+                card.backgroundColor = Theme.card
+                card.layer.cornerRadius = 8
+                textStack.translatesAutoresizingMaskIntoConstraints = false
+                card.addSubview(textStack)
+                NSLayoutConstraint.activate([
+                    textStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+                    textStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+                    textStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+                    textStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10)
+                ])
                 let tapButton = UIButton(type: .custom)
                 tapButton.translatesAutoresizingMaskIntoConstraints = false
                 card.addSubview(tapButton)
@@ -1589,164 +1530,12 @@ final class DetailViewController: UIViewController {
                     tapButton.trailingAnchor.constraint(equalTo: card.trailingAnchor),
                     tapButton.bottomAnchor.constraint(equalTo: card.bottomAnchor)
                 ])
-                tapButton.addAction(UIAction { [weak self] _ in
-                    self?.navigationController?.pushViewController(
-                        DetailViewController(item: sim), animated: true)
-                }, for: .touchUpInside)
-                rowStack.addArrangedSubview(card)
-            }
-            self.similarStack.addArrangedSubview(scroll)
-        }
-    }
-    private func updateFavButton() {
-        let fav = LibraryStore.shared.isFavorite(item)
-        favButton.setTitle(fav ? "Favorited" : "Favorite", for: .normal)
-        favButton.setImage(UIImage(systemName: fav ? "heart.fill" : "heart"), for: .normal)
-        favButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .bold)
-        favButton.tintColor = .white
-        favButton.setTitleColor(.white, for: .normal)
-        favButton.backgroundColor = fav ? Theme.accent : UIColor.white.withAlphaComponent(0.16)
-        favButton.layer.cornerRadius = 12
-        favButton.contentEdgeInsets = UIEdgeInsets(top: 11, left: 18, bottom: 11, right: 18)
-    }
-    @objc private func toggleFav() {
-        LibraryStore.shared.toggleFavorite(item); updateFavButton()
-    }
-    private func loadMeta() {
-        if item.id.hasPrefix("tmdb:") {
-            TMDBClient.resolveIMDbId(item) { [weak self] imdb in
-                guard let self = self else { return }
-                if let imdb = imdb {
-                    self.item = MediaItem(resolvedFrom: self.item, imdbId: imdb)
-                    self.render()
-                    self.loadMeta()
-                } else {
-                    // Fallback: Cinemeta title search.
-                    StremioClient.shared.search(type: self.item.type ?? "movie",
-                                                query: self.item.name) { [weak self] r in
-                        guard let self = self else { return }
-                        if case .success(let items) = r, let first = items.first {
-                            self.item = first
-                            self.render()
-                            self.loadMeta()
-                        } else {
-                            self.showSourcesMessage("Could not match this title to a catalogue entry.")
-                            self.loadSimilar()
-                        }
-                    }
-                }
-            }
-            return
-        }
-        StremioClient.shared.metadata(type: item.type ?? "movie", id: item.id) { [weak self] r in
-            guard let self = self else { return }
-            if case .success(let meta) = r {
-                self.item = meta
-                LibraryStore.shared.recordHistory(meta)
-                self.render()
-            }
-            self.loadSimilar()
-            if (self.item.type ?? "movie") == "movie" {
-                self.loadStreams(id: self.item.id)
-                self.loadSubtitles(id: self.item.id)
-            } else if self.selectedEpisode == nil {
-                self.showSourcesMessage("Select an episode to see sources.")
-            }
-        }
-    }
-    private func renderEpisodes() {
-        episodesStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let episodes = (item.videos ?? []).filter { !$0.id.isEmpty && ($0.season ?? 0) > 0 }
-            .sorted { (($0.season ?? 0), ($0.episode ?? 0)) < (($1.season ?? 0), ($1.episode ?? 0)) }
-        episodesHeading.isHidden = episodes.isEmpty
-        episodesStack.isHidden = episodes.isEmpty
-        var currentSeason: Int? = nil
-        for ep in episodes {
-            if ep.season != currentSeason {
-                currentSeason = ep.season
-                episodesStack.addArrangedSubview(makeLabel("Season \(ep.season ?? 0)", size: 16, weight: .bold, color: Theme.secondary))
-            }
-            let thumb = UIImageView()
-            thumb.contentMode = .scaleAspectFill
-            thumb.clipsToBounds = true
-            thumb.layer.cornerRadius = 8
-            thumb.backgroundColor = Theme.card
-            thumb.widthAnchor.constraint(equalToConstant: 112).isActive = true
-            thumb.heightAnchor.constraint(equalToConstant: 63).isActive = true
-            ImageLoader.shared.load(ep.thumbnail, into: thumb)
-            let epTitle = makeLabel(ep.label,
-                size: 15, weight: .semibold,
-                color: selectedEpisode?.id == ep.id ? Theme.accent : .white)
-            epTitle.numberOfLines = 2
-            let epDesc = makeLabel(ep.description ?? "", size: 12, color: Theme.secondary)
-            epDesc.numberOfLines = 2
-            epDesc.isHidden = (ep.description ?? "").isEmpty
-            let textStack = UIStackView(arrangedSubviews: [epTitle, epDesc])
-            textStack.axis = .vertical; textStack.spacing = 3
-            let row = UIStackView(arrangedSubviews: [thumb, textStack])
-            row.axis = .horizontal; row.spacing = 12; row.alignment = .center
-            row.backgroundColor = Theme.card
-            row.layer.cornerRadius = 12
-            row.isLayoutMarginsRelativeArrangement = true
-            row.layoutMargins = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 12)
-            let tapButton = UIButton(type: .custom)
-            tapButton.translatesAutoresizingMaskIntoConstraints = false
-            row.addSubview(tapButton)
-            NSLayoutConstraint.activate([
-                tapButton.topAnchor.constraint(equalTo: row.topAnchor),
-                tapButton.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-                tapButton.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-                tapButton.bottomAnchor.constraint(equalTo: row.bottomAnchor)
-            ])
-            tapButton.addAction(UIAction { [weak self] _ in
-                self?.selectedEpisode = ep
-                self?.renderEpisodes()
-                self?.loadStreams(id: ep.id)
-                self?.loadSubtitles(id: ep.id)
-            }, for: .touchUpInside)
-            episodesStack.addArrangedSubview(row)
-        }
-    }
-    private func showSourcesMessage(_ text: String) {
-        sourcesStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        sourcesStack.addArrangedSubview(makeLabel(text, size: 14, color: Theme.secondary))
-    }
-    private func loadStreams(id: String) {
-        let addons = AddonStore.shared.enabledAddons
-        guard !addons.isEmpty else {
-            showSourcesMessage("No providers installed yet. Add one in the Providers tab using its HTTPS manifest URL.")
-            return
-        }
-        showSourcesMessage("Loading sources…")
-        StremioClient.shared.streams(type: item.type ?? "movie", id: id, addons: addons) { [weak self] streams in
-            guard let self = self else { return }
-            self.sourcesStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-            if streams.isEmpty {
-                self.showSourcesMessage("No provider returned a stream for this title.")
-                return
-            }
-            var currentAddon: String? = nil
-            for stream in streams {
-                if stream.addonName != currentAddon {
-                    currentAddon = stream.addonName
-                    self.sourcesStack.addArrangedSubview(
-                        makeLabel(stream.addonName, size: 14, weight: .bold, color: Theme.secondary))
-                }
-                let b = UIButton(type: .system)
-                b.setTitle("▶  \(stream.displayTitle)\n\(stream.kindText)", for: .normal)
-                b.setTitleColor(.white, for: .normal)
-                b.titleLabel?.font = .systemFont(ofSize: 14)
-                b.titleLabel?.numberOfLines = 0
-                b.contentHorizontalAlignment = .leading
-                b.backgroundColor = Theme.card
-                b.layer.cornerRadius = 8
-                b.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
-                b.addAction(UIAction { [weak self] _ in self?.play(stream) }, for: .touchUpInside)
+                tapButton.addAction(UIAction { [weak self] _ in self?.play(stream) }, for: .touchUpInside)
                 if let urlString = stream.url, let dlURL = URL(string: urlString),
                    ["http", "https"].contains(dlURL.scheme?.lowercased() ?? ""),
                    !urlString.contains(".m3u8") {
-                    let row = UIStackView(arrangedSubviews: [b])
-                    row.axis = .horizontal; row.spacing = 8
+                    let row = UIStackView(arrangedSubviews: [card])
+                    row.axis = .horizontal; row.spacing = 8; row.alignment = .top
                     let dl = UIButton(type: .system)
                     dl.setTitle("↓  Download", for: .normal)
                     dl.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
@@ -1754,7 +1543,9 @@ final class DetailViewController: UIViewController {
                     dl.backgroundColor = Theme.accent
                     dl.layer.cornerRadius = 9
                     dl.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
-                    dl.widthAnchor.constraint(greaterThanOrEqualToConstant: 92).isActive = true
+                    dl.widthAnchor.constraint(equalToConstant: 112).isActive = true
+                    dl.setContentHuggingPriority(.required, for: .horizontal)
+                    dl.setContentCompressionResistancePriority(.required, for: .horizontal)
                     dl.accessibilityLabel = "Download for offline viewing"
                     let name = self.item.name + (self.selectedEpisode.map { " - \($0.label)" } ?? "")
                     dl.addAction(UIAction { [weak self] _ in
@@ -1768,7 +1559,7 @@ final class DetailViewController: UIViewController {
                     row.addArrangedSubview(dl)
                     self.sourcesStack.addArrangedSubview(row)
                 } else {
-                    self.sourcesStack.addArrangedSubview(b)
+                    self.sourcesStack.addArrangedSubview(card)
                 }
             }
         }
