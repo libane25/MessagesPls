@@ -9,17 +9,77 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = UINavigationController(rootViewController: CatalogueViewController())
         window.overrideUserInterfaceStyle = .dark
+        window.tintColor = Theme.accent
+        let tabs = UITabBarController()
+        tabs.viewControllers = [
+            nav(HomeViewController(), title: "Home", icon: "house.fill"),
+            nav(SearchViewController(), title: "Search", icon: "magnifyingglass"),
+            nav(LibraryViewController(), title: "Library", icon: "heart.fill"),
+            nav(AddonManagerViewController(), title: "Providers", icon: "puzzlepiece.extension.fill")
+        ]
+        tabs.tabBar.tintColor = Theme.accent
+        window.rootViewController = tabs
         window.makeKeyAndVisible()
         self.window = window
         return true
     }
+    private func nav(_ vc: UIViewController, title: String, icon: String) -> UINavigationController {
+        vc.title = title
+        let n = UINavigationController(rootViewController: vc)
+        n.tabBarItem = UITabBarItem(title: title, image: UIImage(systemName: icon), tag: 0)
+        n.navigationBar.prefersLargeTitles = true
+        return n
+    }
 }
 
-// MARK: - Stremio-compatible models
+enum Theme {
+    static let background = UIColor(red: 0.05, green: 0.05, blue: 0.08, alpha: 1)
+    static let card = UIColor(red: 0.11, green: 0.11, blue: 0.16, alpha: 1)
+    static let accent = UIColor(red: 0.45, green: 0.35, blue: 1.0, alpha: 1)
+    static let secondary = UIColor(white: 0.72, alpha: 1)
+}
 
-struct MediaItem: Codable {
+// MARK: - Flexible decoding helpers
+
+private func flexString(_ c: KeyedDecodingContainer<MediaItem.CodingKeys>, _ key: MediaItem.CodingKeys) -> String? {
+    if let s = try? c.decodeIfPresent(String.self, forKey: key), let s = s, !s.isEmpty { return s }
+    if let i = try? c.decodeIfPresent(Int.self, forKey: key), let i = i { return String(i) }
+    if let d = try? c.decodeIfPresent(Double.self, forKey: key), let d = d { return String(d) }
+    return nil
+}
+private func flexStrings(_ c: KeyedDecodingContainer<MediaItem.CodingKeys>, _ key: MediaItem.CodingKeys) -> [String] {
+    if let a = try? c.decodeIfPresent([String].self, forKey: key), let a = a { return a }
+    if let s = try? c.decodeIfPresent(String.self, forKey: key), let s = s, !s.isEmpty { return [s] }
+    return []
+}
+
+struct Episode: Decodable {
+    let id: String
+    let name: String?
+    let season: Int?
+    let episode: Int?
+    let released: String?
+    let thumbnail: String?
+    let description: String?
+    enum CodingKeys: String, CodingKey { case id, name, title, season, episode, number, released, firstAired, thumbnail, description, overview }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? ""
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? (try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil
+        season = (try? c.decodeIfPresent(Int.self, forKey: .season)) ?? nil
+        episode = (try? c.decodeIfPresent(Int.self, forKey: .episode)) ?? (try? c.decodeIfPresent(Int.self, forKey: .number)) ?? nil
+        released = (try? c.decodeIfPresent(String.self, forKey: .released)) ?? (try? c.decodeIfPresent(String.self, forKey: .firstAired)) ?? nil
+        thumbnail = (try? c.decodeIfPresent(String.self, forKey: .thumbnail)) ?? nil
+        description = (try? c.decodeIfPresent(String.self, forKey: .description)) ?? (try? c.decodeIfPresent(String.self, forKey: .overview)) ?? nil
+    }
+    var label: String {
+        let s = season ?? 0, e = episode ?? 0
+        return "S\(s) E\(e)" + (name.map { " · \($0)" } ?? "")
+    }
+}
+
+struct MediaItem: Codable, Equatable {
     let id: String
     let type: String?
     let name: String
@@ -27,16 +87,78 @@ struct MediaItem: Codable {
     let background: String?
     let description: String?
     let releaseInfo: String?
-    let year: Int?
+    let year: String?
     let imdbRating: String?
-    let genres: [String]?
+    let genres: [String]
     let runtime: String?
-    let director: [String]?
-    let cast: [String]?
-    let website: String?
+    let director: [String]
+    let cast: [String]
+    var videos: [Episode]?
+
+    static func == (a: MediaItem, b: MediaItem) -> Bool { a.id == b.id && a.type == b.type }
+
+    enum CodingKeys: String, CodingKey {
+        case id, imdb_id, type, name, poster, background, description, releaseInfo, year
+        case imdbRating, genres, genre, runtime, director, cast, videos
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = flexString(c, .id) ?? flexString(c, .imdb_id) ?? ""
+        type = flexString(c, .type)
+        name = flexString(c, .name) ?? "Untitled"
+        poster = flexString(c, .poster)
+        background = flexString(c, .background)
+        description = flexString(c, .description)
+        releaseInfo = flexString(c, .releaseInfo)
+        year = flexString(c, .year) ?? releaseInfo
+        imdbRating = flexString(c, .imdbRating)
+        let g = flexStrings(c, .genres)
+        genres = g.isEmpty ? flexStrings(c, .genre) : g
+        runtime = flexString(c, .runtime)
+        director = flexStrings(c, .director)
+        cast = flexStrings(c, .cast)
+        videos = try? c.decodeIfPresent([Lossy<Episode>].self, forKey: .videos)?.compactMap { $0.value } ?? nil
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(type, forKey: .type)
+        try c.encode(name, forKey: .name)
+        try c.encodeIfPresent(poster, forKey: .poster)
+        try c.encodeIfPresent(background, forKey: .background)
+        try c.encodeIfPresent(description, forKey: .description)
+        try c.encodeIfPresent(releaseInfo, forKey: .releaseInfo)
+        try c.encodeIfPresent(year, forKey: .year)
+        try c.encodeIfPresent(imdbRating, forKey: .imdbRating)
+        try c.encode(genres, forKey: .genres)
+        try c.encodeIfPresent(runtime, forKey: .runtime)
+        try c.encode(director, forKey: .director)
+        try c.encode(cast, forKey: .cast)
+    }
+    var yearText: String? {
+        guard let y = year ?? releaseInfo, !y.isEmpty else { return nil }
+        return String(y.prefix(4))
+    }
+    var ratingText: String? {
+        guard let r = imdbRating, !r.isEmpty, r != "0" else { return nil }
+        return r
+    }
 }
 
-struct CatalogResponse: Decodable { let metas: [MediaItem]? }
+struct Lossy<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+}
+
+struct CatalogResponse: Decodable {
+    let metas: [MediaItem]
+    enum CodingKeys: String, CodingKey { case metas }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let raw = (try? c.decodeIfPresent([Lossy<MediaItem>].self, forKey: .metas)) ?? nil
+        metas = (raw ?? []).compactMap { $0.value }.filter { !$0.id.isEmpty }
+    }
+}
 struct MetaResponse: Decodable { let meta: MediaItem? }
 
 struct StreamItem: Decodable {
@@ -46,31 +168,65 @@ struct StreamItem: Decodable {
     let externalUrl: String?
     let infoHash: String?
     let ytId: String?
-    let behaviorHints: [String: String]?
+    var addonName: String = ""
+    enum CodingKeys: String, CodingKey { case name, title, url, externalUrl, infoHash, ytId }
+    var displayTitle: String {
+        let t = (title?.isEmpty == false) ? title! : ((name?.isEmpty == false) ? name! : "Stream")
+        return t.replacingOccurrences(of: "\n", with: " · ")
+    }
+    var kindText: String {
+        if url != nil { return "Direct stream" }
+        if externalUrl != nil { return "External link" }
+        if infoHash != nil { return "Torrent (unsupported)" }
+        if ytId != nil { return "YouTube (unsupported)" }
+        return "Unsupported"
+    }
+}
+struct StreamResponse: Decodable {
+    let streams: [StreamItem]
+    enum CodingKeys: String, CodingKey { case streams }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let raw = (try? c.decodeIfPresent([Lossy<StreamItem>].self, forKey: .streams)) ?? nil
+        streams = (raw ?? []).compactMap { $0.value }
+    }
 }
 
-struct StreamResponse: Decodable { let streams: [StreamItem]? }
+struct ManifestResource: Decodable {
+    let name: String
+    let types: [String]
+    let idPrefixes: [String]
+    enum CodingKeys: String, CodingKey { case name, types, idPrefixes }
+    init(from decoder: Decoder) throws {
+        if let c = try? decoder.container(keyedBy: CodingKeys.self),
+           let n = try? c.decode(String.self, forKey: .name) {
+            name = n
+            types = (try? c.decodeIfPresent([String].self, forKey: .types)) ?? nil ?? []
+            idPrefixes = (try? c.decodeIfPresent([String].self, forKey: .idPrefixes)) ?? nil ?? []
+        } else {
+            let c = try decoder.singleValueContainer()
+            name = (try? c.decode(String.self)) ?? ""
+            types = []; idPrefixes = []
+        }
+    }
+}
 
 struct AddonManifest: Decodable {
     let id: String
     let name: String
     let description: String?
-    let resources: [ResourceValue]?
+    let resources: [ManifestResource]?
     let types: [String]?
     let idPrefixes: [String]?
-}
-
-enum ResourceValue: Decodable {
-    case name(String)
-    case object([String: String])
+    enum CodingKeys: String, CodingKey { case id, name, description, resources, types, idPrefixes }
     init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        if let s = try? c.decode(String.self) { self = .name(s); return }
-        if let o = try? c.decode([String: String].self) { self = .object(o); return }
-        self = .name("")
-    }
-    var resourceName: String {
-        switch self { case .name(let s): return s; case .object(let o): return o["name"] ?? "" }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        name = (try? c.decode(String.self, forKey: .name)) ?? "Provider"
+        description = (try? c.decodeIfPresent(String.self, forKey: .description)) ?? nil
+        resources = (try? c.decodeIfPresent([Lossy<ManifestResource>].self, forKey: .resources))??.compactMap { $0.value }
+        types = (try? c.decodeIfPresent([String].self, forKey: .types)) ?? nil
+        idPrefixes = (try? c.decodeIfPresent([String].self, forKey: .idPrefixes)) ?? nil
     }
 }
 
@@ -91,14 +247,16 @@ enum CineError: LocalizedError {
         case .invalidURL: return "The provider URL is not valid."
         case .badResponse: return "The server returned an unexpected response."
         case .noData: return "No results were returned."
-        case .invalidManifest(let reason): return "This provider cannot be added: \(reason)"
+        case .invalidManifest(let r): return "This provider cannot be added: \(r)"
         }
     }
 }
 
+// MARK: - Client
+
 final class StremioClient {
     static let shared = StremioClient()
-    let cinemeta = URL(string: "https://v3-cinemeta.strem.io")!
+    private let base = "https://v3-cinemeta.strem.io"
     private let session: URLSession = {
         let c = URLSessionConfiguration.default
         c.timeoutIntervalForRequest = 20
@@ -106,79 +264,100 @@ final class StremioClient {
         return URLSession(configuration: c)
     }()
 
-    func catalog(type: String, catalog: String = "top", search: String? = nil, skip: Int = 0, completion: @escaping (Result<[MediaItem], Error>) -> Void) {
-        var components = URLComponents(url: cinemeta.appendingPathComponent("catalog/\(type)/\(catalog).json"), resolvingAgainstBaseURL: false)!
-        var items = [URLQueryItem(name: "skip", value: String(skip))]
-        if let search = search, !search.isEmpty { items.append(URLQueryItem(name: "search", value: search)) }
-        components.queryItems = items
-        get(components.url!) { (result: Result<CatalogResponse, Error>) in
-            completion(result.map { $0.metas ?? [] })
-        }
+    private func encodeExtra(_ value: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/?=&")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
+    func catalog(type: String, extra: String? = nil, completion: @escaping (Result<[MediaItem], Error>) -> Void) {
+        var path = "\(base)/catalog/\(type)/top"
+        if let extra = extra, !extra.isEmpty { path += "/\(extra)" }
+        path += ".json"
+        guard let url = URL(string: path) else { completion(.failure(CineError.invalidURL)); return }
+        get(url) { (r: Result<CatalogResponse, Error>) in completion(r.map { $0.metas }) }
+    }
+    func search(type: String, query: String, skip: Int = 0, completion: @escaping (Result<[MediaItem], Error>) -> Void) {
+        var extra = "search=\(encodeExtra(query))"
+        if skip > 0 { extra += "&skip=\(skip)" }
+        catalog(type: type, extra: extra, completion: completion)
+    }
+    func genre(_ genre: String, completion: @escaping (Result<[MediaItem], Error>) -> Void) {
+        catalog(type: "movie", extra: "genre=\(encodeExtra(genre))", completion: completion)
+    }
     func metadata(type: String, id: String, completion: @escaping (Result<MediaItem, Error>) -> Void) {
-        let url = cinemeta.appendingPathComponent("meta/\(type)/\(id).json")
-        get(url) { (result: Result<MetaResponse, Error>) in
-            switch result {
-            case .success(let response):
-                if let meta = response.meta { completion(.success(meta)) } else { completion(.failure(CineError.noData)) }
-            case .failure(let error): completion(.failure(error))
+        guard let url = URL(string: "\(base)/meta/\(type)/\(encodeExtra(id)).json") else {
+            completion(.failure(CineError.invalidURL)); return
+        }
+        get(url) { (r: Result<MetaResponse, Error>) in
+            switch r {
+            case .success(let resp):
+                if let m = resp.meta { completion(.success(m)) } else { completion(.failure(CineError.noData)) }
+            case .failure(let e): completion(.failure(e))
             }
         }
     }
-
     func installAddon(manifestURL: URL, completion: @escaping (Result<InstalledAddon, Error>) -> Void) {
-        get(manifestURL) { (result: Result<AddonManifest, Error>) in
-            switch result {
-            case .failure(let error): completion(.failure(error))
+        guard manifestURL.scheme?.lowercased() == "https" else {
+            completion(.failure(CineError.invalidManifest("Use an HTTPS manifest URL."))); return
+        }
+        get(manifestURL) { (r: Result<AddonManifest, Error>) in
+            switch r {
+            case .failure(let e): completion(.failure(e))
             case .success(let manifest):
-                guard let scheme = manifestURL.scheme?.lowercased(), scheme == "https" else {
-                    completion(.failure(CineError.invalidManifest("Use an HTTPS manifest URL."))); return
-                }
-                let base = manifestURL.lastPathComponent == "manifest.json" ? manifestURL.deletingLastPathComponent() : manifestURL
-                let resources = (manifest.resources ?? []).map { $0.resourceName }
-                guard resources.contains("stream") else {
+                let resources = manifest.resources ?? []
+                guard resources.contains(where: { $0.name == "stream" }) else {
                     completion(.failure(CineError.invalidManifest("It does not provide stream results."))); return
                 }
-                let addon = InstalledAddon(id: manifest.id, name: manifest.name, manifestURL: manifestURL.absoluteString,
-                    transportURL: base.absoluteString, resources: resources, types: manifest.types ?? [],
-                    idPrefixes: manifest.idPrefixes ?? [])
-                completion(.success(addon))
+                var types = Set(manifest.types ?? [])
+                var prefixes = Set(manifest.idPrefixes ?? [])
+                for res in resources where res.name == "stream" {
+                    types.formUnion(res.types); prefixes.formUnion(res.idPrefixes)
+                }
+                let baseURL = manifestURL.lastPathComponent == "manifest.json"
+                    ? manifestURL.deletingLastPathComponent() : manifestURL
+                completion(.success(InstalledAddon(
+                    id: manifest.id, name: manifest.name,
+                    manifestURL: manifestURL.absoluteString,
+                    transportURL: baseURL.absoluteString,
+                    resources: resources.map { $0.name },
+                    types: Array(types), idPrefixes: Array(prefixes))))
             }
         }
     }
-
-    func streams(for item: MediaItem, addons: [InstalledAddon], completion: @escaping ([StreamItem]) -> Void) {
+    func streams(type: String, id: String, addons: [InstalledAddon],
+                 completion: @escaping ([StreamItem]) -> Void) {
         let compatible = addons.filter {
             $0.resources.contains("stream") &&
-            ($0.types.isEmpty || $0.types.contains(item.type ?? "movie")) &&
-            ($0.idPrefixes.isEmpty || $0.idPrefixes.contains(where: { item.id.hasPrefix($0) }))
+            ($0.types.isEmpty || $0.types.contains(type)) &&
+            ($0.idPrefixes.isEmpty || $0.idPrefixes.contains(where: { id.hasPrefix($0) }))
         }
         guard !compatible.isEmpty else { completion([]); return }
-        let group = DispatchGroup()
-        let lock = NSLock()
+        let group = DispatchGroup(); let lock = NSLock()
         var all = [StreamItem]()
         for addon in compatible {
-            guard let base = URL(string: addon.transportURL) else { continue }
-            let type = item.type ?? "movie"
-            let url = base.appendingPathComponent("stream/\(type)/\(item.id).json")
+            var transport = addon.transportURL
+            if !transport.hasSuffix("/") { transport += "/" }
+            guard let url = URL(string: "\(transport)stream/\(type)/\(id).json") else { continue }
             group.enter()
-            get(url) { (result: Result<StreamResponse, Error>) in
-                if case .success(let response) = result, let streams = response.streams {
-                    lock.lock(); all.append(contentsOf: streams); lock.unlock()
+            get(url) { (r: Result<StreamResponse, Error>) in
+                if case .success(let resp) = r {
+                    lock.lock()
+                    all.append(contentsOf: resp.streams.map { var s = $0; s.addonName = addon.name; return s })
+                    lock.unlock()
                 }
                 group.leave()
             }
         }
         group.notify(queue: .main) { completion(all) }
     }
-
     private func get<T: Decodable>(_ url: URL, completion: @escaping (Result<T, Error>) -> Void) {
         var request = URLRequest(url: url)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         session.dataTask(with: request) { data, response, error in
             if let error = error { DispatchQueue.main.async { completion(.failure(error)) }; return }
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode), let data = data else {
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let data = data else {
                 DispatchQueue.main.async { completion(.failure(CineError.badResponse)) }; return
             }
             do {
@@ -189,7 +368,7 @@ final class StremioClient {
     }
 }
 
-// MARK: - Add-on storage
+// MARK: - Stores
 
 final class AddonStore {
     static let shared = AddonStore()
@@ -197,355 +376,775 @@ final class AddonStore {
     var addons: [InstalledAddon] {
         get {
             guard let data = UserDefaults.standard.data(forKey: key),
-                  let value = try? JSONDecoder().decode([InstalledAddon].self, from: data) else { return [] }
-            return value
+                  let v = try? JSONDecoder().decode([InstalledAddon].self, from: data) else { return [] }
+            return v
         }
-        set { if let data = try? JSONEncoder().encode(newValue) { UserDefaults.standard.set(data, forKey: key) } }
+        set { if let d = try? JSONEncoder().encode(newValue) { UserDefaults.standard.set(d, forKey: key) } }
     }
-    func add(_ addon: InstalledAddon) { addons = addons.filter { $0.id != addon.id } + [addon] }
-    func remove(at index: Int) { var list = addons; guard list.indices.contains(index) else { return }; list.remove(at: index); addons = list }
+    func add(_ a: InstalledAddon) { addons = addons.filter { $0.id != a.id } + [a] }
+    func remove(at i: Int) { var l = addons; guard l.indices.contains(i) else { return }; l.remove(at: i); addons = l }
 }
 
-// MARK: - Shared UI
-
-func makeLabel(_ text: String, size: CGFloat, weight: UIFont.Weight = .regular, color: UIColor = .label) -> UILabel {
-    let label = UILabel()
-    label.text = text
-    label.font = .systemFont(ofSize: size, weight: weight)
-    label.textColor = color
-    label.numberOfLines = 0
-    return label
+final class LibraryStore {
+    static let shared = LibraryStore()
+    private func load(_ key: String) -> [MediaItem] {
+        guard let d = UserDefaults.standard.data(forKey: key),
+              let v = try? JSONDecoder().decode([MediaItem].self, from: d) else { return [] }
+        return v
+    }
+    private func save(_ items: [MediaItem], _ key: String) {
+        if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
+    }
+    var favorites: [MediaItem] { load("CineFinder.favorites") }
+    var history: [MediaItem] { load("CineFinder.history") }
+    func isFavorite(_ item: MediaItem) -> Bool { favorites.contains(item) }
+    @discardableResult func toggleFavorite(_ item: MediaItem) -> Bool {
+        var list = favorites
+        if let i = list.firstIndex(of: item) { list.remove(at: i); save(list, "CineFinder.favorites"); return false }
+        list.insert(item, at: 0); save(list, "CineFinder.favorites"); return true
+    }
+    func recordHistory(_ item: MediaItem) {
+        var list = history.filter { $0 != item }
+        list.insert(item, at: 0)
+        save(Array(list.prefix(50)), "CineFinder.history")
+    }
 }
 
-final class PosterView: UIImageView {
-    private var representedURL: String?
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        contentMode = .scaleAspectFill
-        clipsToBounds = true
-        backgroundColor = UIColor.secondarySystemBackground
-        layer.cornerRadius = 9
-        image = UIImage(systemName: "film")
-        tintColor = .tertiaryLabel
-    }
-    convenience init() { self.init(frame: .zero) }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    func load(_ string: String?) {
-        representedURL = string
-        image = UIImage(systemName: "film")
-        guard let string = string, let url = URL(string: string) else { return }
+// MARK: - Images
+
+final class ImageLoader {
+    static let shared = ImageLoader()
+    private let cache = NSCache<NSString, UIImage>()
+    func load(_ urlString: String?, into imageView: UIImageView) {
+        imageView.image = nil
+        imageView.backgroundColor = Theme.card
+        guard let s = urlString, let url = URL(string: s) else { return }
+        if let img = cache.object(forKey: s as NSString) { imageView.image = img; return }
+        let token = s
+        imageView.accessibilityIdentifier = token
         URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-            guard let data = data, let image = UIImage(data: data) else { return }
+            guard let data = data, let img = UIImage(data: data) else { return }
+            self?.cache.setObject(img, forKey: s as NSString)
             DispatchQueue.main.async {
-                guard self?.representedURL == string else { return }
-                self?.image = image
+                if imageView.accessibilityIdentifier == token { imageView.image = img }
             }
         }.resume()
     }
 }
 
-final class MovieCell: UITableViewCell {
-    let poster = PosterView()
-    let titleLabel = makeLabel("", size: 16, weight: .semibold)
-    let detailLabel = makeLabel("", size: 12, color: .secondaryLabel)
-    let overviewLabel = makeLabel("", size: 12, color: .secondaryLabel)
+func makeLabel(_ text: String, size: CGFloat, weight: UIFont.Weight = .regular,
+               color: UIColor = .white) -> UILabel {
+    let l = UILabel(); l.text = text
+    l.font = .systemFont(ofSize: size, weight: weight)
+    l.textColor = color; l.numberOfLines = 0
+    return l
+}
+
+// MARK: - Poster card
+
+final class PosterCell: UICollectionViewCell {
+    static let reuse = "PosterCell"
+    private let poster = UIImageView()
+    private let title = makeLabel("", size: 13, weight: .semibold)
+    private let meta = makeLabel("", size: 11, color: Theme.secondary)
+    private let badge = makeLabel("", size: 10, weight: .bold)
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        poster.contentMode = .scaleAspectFill
+        poster.clipsToBounds = true
+        poster.layer.cornerRadius = 10
+        poster.backgroundColor = Theme.card
+        badge.backgroundColor = UIColor.black.withAlphaComponent(0.75)
+        badge.textColor = UIColor(red: 1, green: 0.8, blue: 0.2, alpha: 1)
+        badge.layer.cornerRadius = 5; badge.clipsToBounds = true
+        badge.textAlignment = .center
+        title.numberOfLines = 2
+        [poster, title, meta, badge].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false; contentView.addSubview($0)
+        }
+        NSLayoutConstraint.activate([
+            poster.topAnchor.constraint(equalTo: contentView.topAnchor),
+            poster.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            poster.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            poster.heightAnchor.constraint(equalTo: poster.widthAnchor, multiplier: 1.5),
+            badge.topAnchor.constraint(equalTo: poster.topAnchor, constant: 6),
+            badge.leadingAnchor.constraint(equalTo: poster.leadingAnchor, constant: 6),
+            badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 34),
+            badge.heightAnchor.constraint(equalToConstant: 16),
+            title.topAnchor.constraint(equalTo: poster.bottomAnchor, constant: 6),
+            title.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            title.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            meta.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2),
+            meta.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            meta.trailingAnchor.constraint(equalTo: contentView.trailingAnchor)
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func configure(_ item: MediaItem) {
+        ImageLoader.shared.load(item.poster, into: poster)
+        title.text = item.name
+        var parts = [String]()
+        if let y = item.yearText { parts.append(y) }
+        parts.append((item.type ?? "movie").capitalized)
+        meta.text = parts.joined(separator: " · ")
+        if let r = item.ratingText { badge.text = "★ \(r)"; badge.isHidden = false }
+        else { badge.isHidden = true }
+    }
+}
+
+// MARK: - Home
+
+struct HomeRow { let title: String; let items: [MediaItem] }
+
+final class CarouselCell: UITableViewCell, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+    static let reuse = "CarouselCell"
+    var items: [MediaItem] = []
+    var onSelect: ((MediaItem) -> Void)?
+    private let heading = makeLabel("", size: 20, weight: .bold)
+    private lazy var collection: UICollectionView = {
+        let layout = UICollectionViewFlowLayout()
+        layout.scrollDirection = .horizontal
+        layout.itemSize = CGSize(width: 118, height: 228)
+        layout.minimumLineSpacing = 12
+        layout.sectionInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        cv.backgroundColor = .clear
+        cv.showsHorizontalScrollIndicator = false
+        cv.dataSource = self; cv.delegate = self
+        cv.register(PosterCell.self, forCellWithReuseIdentifier: PosterCell.reuse)
+        return cv
+    }()
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
-        backgroundColor = .clear
-        contentView.addSubview(poster)
-        let stack = UIStackView(arrangedSubviews: [titleLabel, detailLabel, overviewLabel])
-        stack.axis = .vertical; stack.spacing = 5
-        contentView.addSubview(stack)
-        poster.translatesAutoresizingMaskIntoConstraints = false
-        stack.translatesAutoresizingMaskIntoConstraints = false
+        backgroundColor = .clear; selectionStyle = .none
+        [heading, collection].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false; contentView.addSubview($0)
+        }
         NSLayoutConstraint.activate([
-            poster.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            poster.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 9),
-            poster.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -9),
-            poster.widthAnchor.constraint(equalToConstant: 68),
-            poster.heightAnchor.constraint(equalToConstant: 98),
-            stack.leadingAnchor.constraint(equalTo: poster.trailingAnchor, constant: 13),
-            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            stack.centerYAnchor.constraint(equalTo: poster.centerYAnchor)
+            heading.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 14),
+            heading.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            heading.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            collection.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 10),
+            collection.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            collection.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            collection.heightAnchor.constraint(equalToConstant: 228),
+            collection.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6)
         ])
-        overviewLabel.numberOfLines = 2
-        accessoryType = .disclosureIndicator
-        selectionStyle = .default
     }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    required init?(coder: NSCoder) { fatalError() }
+    func configure(_ row: HomeRow) { heading.text = row.title; items = row.items; collection.reloadData(); collection.contentOffset = .zero }
+    func collectionView(_ cv: UICollectionView, numberOfItemsInSection s: Int) -> Int { items.count }
+    func collectionView(_ cv: UICollectionView, cellForItemAt ip: IndexPath) -> UICollectionViewCell {
+        let cell = cv.dequeueReusableCell(withReuseIdentifier: PosterCell.reuse, for: ip) as! PosterCell
+        cell.configure(items[ip.item]); return cell
+    }
+    func collectionView(_ cv: UICollectionView, didSelectItemAt ip: IndexPath) { onSelect?(items[ip.item]) }
+}
+
+final class HeroCell: UITableViewCell {
+    static let reuse = "HeroCell"
+    private let backdrop = UIImageView()
+    private let name = makeLabel("", size: 28, weight: .heavy)
+    private let meta = makeLabel("", size: 14, weight: .semibold, color: Theme.secondary)
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear; selectionStyle = .none
+        backdrop.contentMode = .scaleAspectFill; backdrop.clipsToBounds = true
+        backdrop.backgroundColor = Theme.card
+        let shade = UIView(); shade.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+        let stack = UIStackView(arrangedSubviews: [name, meta])
+        stack.axis = .vertical; stack.spacing = 4
+        [backdrop, shade, stack].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false; contentView.addSubview($0)
+        }
+        NSLayoutConstraint.activate([
+            backdrop.topAnchor.constraint(equalTo: contentView.topAnchor),
+            backdrop.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            backdrop.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            backdrop.heightAnchor.constraint(equalToConstant: 300),
+            backdrop.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            shade.topAnchor.constraint(equalTo: backdrop.topAnchor),
+            shade.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor),
+            shade.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor),
+            shade.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16)
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
     func configure(_ item: MediaItem) {
-        titleLabel.text = item.name
-        detailLabel.text = [item.releaseInfo, item.imdbRating.map { "★ \($0)" }].compactMap { $0 }.joined(separator: "  ·  ")
-        overviewLabel.text = item.description
-        poster.load(item.poster)
+        ImageLoader.shared.load(item.background ?? item.poster, into: backdrop)
+        name.text = item.name
+        var parts = [String]()
+        if let r = item.ratingText { parts.append("★ \(r)") }
+        if let y = item.yearText { parts.append(y) }
+        if !item.genres.isEmpty { parts.append(item.genres.prefix(3).joined(separator: " · ")) }
+        meta.text = parts.joined(separator: "   ")
     }
 }
 
-// MARK: - Catalogue
-
-final class CatalogueViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate {
+final class HomeViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private let table = UITableView(frame: .zero, style: .plain)
-    private let search = UISearchBar()
-    private let tabs = UISegmentedControl(items: ["Movies", "Series"])
-    private var items = [MediaItem]()
-    private var selectedType = "movie"
-    private var skip = 0
+    private let spinner = UIActivityIndicatorView(style: .large)
+    private let errorLabel = makeLabel("", size: 15, color: Theme.secondary)
+    private let retry = UIButton(type: .system)
+    private var rows: [HomeRow] = []
+    private var hero: MediaItem?
     private var loading = false
-    private var currentSearch: String?
-    private var firstLoad = true
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "CineFinder"
-        view.backgroundColor = UIColor(red: 0.035, green: 0.045, blue: 0.065, alpha: 1)
-        navigationController?.navigationBar.prefersLargeTitles = true
-        navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "puzzlepiece.extension"), style: .plain, target: self, action: #selector(openAddons))
-        tabs.selectedSegmentIndex = 0
-        tabs.addTarget(self, action: #selector(changeType), for: .valueChanged)
-        search.placeholder = "Search movies and series"
-        search.delegate = self
-        search.searchBarStyle = .minimal
-        search.barStyle = .black
-        let header = UIStackView(arrangedSubviews: [tabs, search])
-        header.axis = .vertical; header.spacing = 8
-        header.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 100)
-        table.tableHeaderView = header
-        table.backgroundColor = .clear
-        table.separatorColor = UIColor.separator.withAlphaComponent(0.35)
+        view.backgroundColor = Theme.background
+        table.backgroundColor = Theme.background
+        table.separatorStyle = .none
         table.dataSource = self; table.delegate = self
-        table.register(MovieCell.self, forCellReuseIdentifier: "movie")
-        view.addSubview(table)
-        table.translatesAutoresizingMaskIntoConstraints = false
+        table.register(HeroCell.self, forCellReuseIdentifier: HeroCell.reuse)
+        table.register(CarouselCell.self, forCellReuseIdentifier: CarouselCell.reuse)
+        table.refreshControl = UIRefreshControl()
+        table.refreshControl?.addTarget(self, action: #selector(load), for: .valueChanged)
+        errorLabel.textAlignment = .center
+        retry.setTitle("Retry", for: .normal)
+        retry.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
+        retry.addTarget(self, action: #selector(load), for: .touchUpInside)
+        [table, spinner, errorLabel, retry].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0)
+        }
         NSLayoutConstraint.activate([
-            table.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            table.topAnchor.constraint(equalTo: view.topAnchor),
             table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            table.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            errorLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            errorLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -24),
+            errorLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
+            errorLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32),
+            retry.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            retry.topAnchor.constraint(equalTo: errorLabel.bottomAnchor, constant: 12)
         ])
-        loadCatalogue(reset: true)
+        errorLabel.isHidden = true; retry.isHidden = true
+        load()
     }
-
-    @objc private func changeType() {
-        selectedType = tabs.selectedSegmentIndex == 0 ? "movie" : "series"
-        currentSearch = nil; search.text = nil
-        loadCatalogue(reset: true)
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if !rows.isEmpty { rebuildLocalRows() }
     }
-
-    private func loadCatalogue(reset: Bool) {
+    private func rebuildLocalRows() {
+        rows.removeAll { $0.title == "Favorites" || $0.title == "Continue Exploring" }
+        let favs = LibraryStore.shared.favorites
+        let hist = LibraryStore.shared.history
+        var insertAt = 0
+        if !favs.isEmpty { rows.insert(HomeRow(title: "Favorites", items: favs), at: insertAt); insertAt += 1 }
+        if !hist.isEmpty { rows.insert(HomeRow(title: "Continue Exploring", items: hist), at: insertAt) }
+        table.reloadData()
+    }
+    @objc private func load() {
         guard !loading else { return }
-        if reset { items = []; skip = 0; table.reloadData() }
         loading = true
-        if firstLoad || items.isEmpty {
-            let spinner = UIActivityIndicatorView(style: .large); spinner.startAnimating()
-            table.backgroundView = spinner
-        }
-        StremioClient.shared.catalog(type: selectedType, search: currentSearch, skip: skip) { [weak self] result in
-            guard let self = self else { return }
-            self.loading = false; self.firstLoad = false; self.table.backgroundView = nil
-            switch result {
-            case .success(let values):
-                if reset { self.items = values } else { self.items.append(contentsOf: values) }
-                self.skip = self.items.count
-                self.table.reloadData()
-                if self.items.isEmpty { self.showMessage("No titles found. Try another search.") }
-            case .failure(let error): self.showMessage("Could not load catalogue. \(error.localizedDescription)")
+        if rows.isEmpty { spinner.startAnimating() }
+        errorLabel.isHidden = true; retry.isHidden = true
+        let group = DispatchGroup()
+        var movies: [MediaItem] = [], series: [MediaItem] = []
+        var action: [MediaItem] = [], comedy: [MediaItem] = [], drama: [MediaItem] = []
+        var firstError: Error?
+        func fetch(_ work: (@escaping (Result<[MediaItem], Error>) -> Void) -> Void,
+                   _ assign: @escaping ([MediaItem]) -> Void) {
+            group.enter()
+            work { r in
+                switch r {
+                case .success(let items): assign(items)
+                case .failure(let e): if firstError == nil { firstError = e }
+                }
+                group.leave()
             }
         }
+        fetch({ StremioClient.shared.catalog(type: "movie", completion: $0) }, { movies = $0 })
+        fetch({ StremioClient.shared.catalog(type: "series", completion: $0) }, { series = $0 })
+        fetch({ StremioClient.shared.genre("Action", completion: $0) }, { action = $0 })
+        fetch({ StremioClient.shared.genre("Comedy", completion: $0) }, { comedy = $0 })
+        fetch({ StremioClient.shared.genre("Drama", completion: $0) }, { drama = $0 })
+        group.notify(queue: .main) { [weak self] in
+            guard let self = self else { return }
+            self.loading = false
+            self.spinner.stopAnimating()
+            self.table.refreshControl?.endRefreshing()
+            var newRows: [HomeRow] = []
+            if !movies.isEmpty { newRows.append(HomeRow(title: "Popular Movies", items: movies)) }
+            if !series.isEmpty { newRows.append(HomeRow(title: "Popular Series", items: series)) }
+            if !action.isEmpty { newRows.append(HomeRow(title: "Action Movies", items: action)) }
+            if !comedy.isEmpty { newRows.append(HomeRow(title: "Comedy Movies", items: comedy)) }
+            if !drama.isEmpty { newRows.append(HomeRow(title: "Drama Movies", items: drama)) }
+            if newRows.isEmpty {
+                self.errorLabel.text = "Could not load catalogue.\n\(firstError?.localizedDescription ?? "Check your connection.")"
+                self.errorLabel.isHidden = false; self.retry.isHidden = false
+                return
+            }
+            self.rows = newRows
+            self.hero = movies.first(where: { $0.background != nil }) ?? movies.first
+            self.rebuildLocalRows()
+        }
     }
-
-    private func showMessage(_ text: String) {
-        let label = makeLabel(text, size: 14, color: .secondaryLabel)
-        label.textAlignment = .center
-        table.backgroundView = label
+    private func open(_ item: MediaItem) {
+        navigationController?.pushViewController(DetailViewController(item: item), animated: true)
     }
-
-    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
-        searchBar.resignFirstResponder()
-        currentSearch = searchBar.text?.trimmingCharacters(in: .whitespacesAndNewlines)
-        loadCatalogue(reset: true)
-    }
-
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "movie", for: indexPath) as! MovieCell
-        cell.configure(items[indexPath.row])
+    func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int { rows.count + (hero == nil ? 0 : 1) }
+    func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        if let hero = hero, ip.row == 0 {
+            let cell = t.dequeueReusableCell(withIdentifier: HeroCell.reuse, for: ip) as! HeroCell
+            cell.configure(hero); return cell
+        }
+        let row = rows[ip.row - (hero == nil ? 0 : 1)]
+        let cell = t.dequeueReusableCell(withIdentifier: CarouselCell.reuse, for: ip) as! CarouselCell
+        cell.configure(row)
+        cell.onSelect = { [weak self] in self?.open($0) }
         return cell
     }
-    func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat { 116 }
-    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        let item = items[indexPath.row]
-        let detail = DetailViewController(item: item)
-        navigationController?.pushViewController(detail, animated: true)
+    func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
+        if ip.row == 0, let hero = hero { open(hero) }
+    }
+}
+
+// MARK: - Search
+
+final class SearchViewController: UIViewController, UICollectionViewDataSource,
+    UICollectionViewDelegateFlowLayout, UISearchBarDelegate {
+    private let searchBar = UISearchBar()
+    private var collection: UICollectionView!
+    private let status = makeLabel("Search movies and series", size: 15, color: Theme.secondary)
+    private var results: [MediaItem] = []
+    private var query = ""
+    private var skip = 0
+    private var loading = false
+    private var canLoadMore = false
+    private var debounce: DispatchWorkItem?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.background
+        searchBar.placeholder = "Search movies and series"
+        searchBar.delegate = self
+        searchBar.searchBarStyle = .minimal
+        let layout = UICollectionViewFlowLayout()
+        layout.minimumInteritemSpacing = 12; layout.minimumLineSpacing = 16
+        layout.sectionInset = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+        collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        collection.backgroundColor = Theme.background
+        collection.dataSource = self; collection.delegate = self
+        collection.register(PosterCell.self, forCellWithReuseIdentifier: PosterCell.reuse)
+        status.textAlignment = .center
+        [searchBar, collection, status].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0)
+        }
+        NSLayoutConstraint.activate([
+            searchBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            searchBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            searchBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            collection.topAnchor.constraint(equalTo: searchBar.bottomAnchor),
+            collection.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            collection.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            collection.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            status.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            status.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            status.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
+            status.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32)
+        ])
+    }
+    func searchBar(_ bar: UISearchBar, textDidChange text: String) {
+        debounce?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.startSearch(text) }
+        debounce = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+    }
+    func searchBarSearchButtonClicked(_ bar: UISearchBar) {
+        bar.resignFirstResponder(); startSearch(bar.text ?? "")
+    }
+    private func startSearch(_ text: String) {
+        query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        results = []; skip = 0; canLoadMore = false
+        collection.reloadData()
+        guard query.count >= 2 else { status.text = "Search movies and series"; status.isHidden = false; return }
+        status.text = "Searching…"; status.isHidden = false
+        loadPage()
+    }
+    private func loadPage() {
+        guard !loading, !query.isEmpty else { return }
+        loading = true
+        let q = query, s = skip
+        let group = DispatchGroup()
+        var movies: [MediaItem] = [], series: [MediaItem] = []
+        group.enter()
+        StremioClient.shared.search(type: "movie", query: q, skip: s) { r in
+            if case .success(let items) = r { movies = items }; group.leave()
+        }
+        group.enter()
+        StremioClient.shared.search(type: "series", query: q, skip: s) { r in
+            if case .success(let items) = r { series = items }; group.leave()
+        }
+        group.notify(queue: .main) { [weak self] in
+            guard let self = self, self.query == q else { return }
+            self.loading = false
+            // Interleave movie/series results.
+            var merged: [MediaItem] = []
+            for i in 0..<max(movies.count, series.count) {
+                if i < movies.count { merged.append(movies[i]) }
+                if i < series.count { merged.append(series[i]) }
+            }
+            self.canLoadMore = movies.count >= 50 || series.count >= 50
+            self.skip += 50
+            self.results.append(contentsOf: merged)
+            self.status.isHidden = !self.results.isEmpty
+            if self.results.isEmpty { self.status.text = "No results for “\(q)”" }
+            self.collection.reloadData()
+        }
+    }
+    func collectionView(_ cv: UICollectionView, numberOfItemsInSection s: Int) -> Int { results.count }
+    func collectionView(_ cv: UICollectionView, cellForItemAt ip: IndexPath) -> UICollectionViewCell {
+        let cell = cv.dequeueReusableCell(withReuseIdentifier: PosterCell.reuse, for: ip) as! PosterCell
+        cell.configure(results[ip.item]); return cell
+    }
+    func collectionView(_ cv: UICollectionView, didSelectItemAt ip: IndexPath) {
+        navigationController?.pushViewController(DetailViewController(item: results[ip.item]), animated: true)
+    }
+    func collectionView(_ cv: UICollectionView, layout l: UICollectionViewLayout,
+                        sizeForItemAt ip: IndexPath) -> CGSize {
+        let width = (cv.bounds.width - 32 - 24) / 3
+        return CGSize(width: width, height: width * 1.5 + 52)
     }
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard !loading, !items.isEmpty, scrollView.contentOffset.y > scrollView.contentSize.height - scrollView.bounds.height - 350 else { return }
-        loadCatalogue(reset: false)
-    }
-    @objc private func openAddons() {
-        navigationController?.pushViewController(AddonManagerViewController(), animated: true)
+        if canLoadMore, scrollView.contentOffset.y > scrollView.contentSize.height - scrollView.bounds.height * 1.5 {
+            loadPage()
+        }
     }
 }
 
-// MARK: - Movie details and stream results
+// MARK: - Library
 
-final class DetailViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+final class LibraryViewController: UITableViewController {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.background
+        tableView.backgroundColor = Theme.background
+    }
+    override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); tableView.reloadData() }
+    override func numberOfSections(in t: UITableView) -> Int { 2 }
+    override func tableView(_ t: UITableView, titleForHeaderInSection s: Int) -> String? {
+        s == 0 ? "Favorites" : "Watch History"
+    }
+    override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int {
+        let list = s == 0 ? LibraryStore.shared.favorites : LibraryStore.shared.history
+        return max(list.count, 1)
+    }
+    override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        let cell = t.dequeueReusableCell(withIdentifier: "cell") ?? UITableViewCell(style: .subtitle, reuseIdentifier: "cell")
+        cell.backgroundColor = Theme.background
+        let list = ip.section == 0 ? LibraryStore.shared.favorites : LibraryStore.shared.history
+        if list.isEmpty {
+            cell.textLabel?.text = ip.section == 0 ? "No favorites yet — tap the heart on a title." : "Titles you open will appear here."
+            cell.textLabel?.textColor = Theme.secondary
+            cell.imageView?.image = nil
+            cell.accessoryType = .none
+        } else {
+            let item = list[ip.row]
+            cell.textLabel?.text = item.name
+            cell.textLabel?.textColor = .white
+            cell.detailTextLabel?.text = [item.yearText, item.ratingText.map { "★ \($0)" }]
+                .compactMap { $0 }.joined(separator: " · ")
+            cell.detailTextLabel?.textColor = Theme.secondary
+            cell.accessoryType = .disclosureIndicator
+            if let poster = item.poster, let url = URL(string: poster) {
+                cell.imageView?.image = UIImage(systemName: "film")
+                URLSession.shared.dataTask(with: url) { data, _, _ in
+                    guard let data = data, let img = UIImage(data: data) else { return }
+                    DispatchQueue.main.async { cell.imageView?.image = img; cell.setNeedsLayout() }
+                }.resume()
+            }
+        }
+        return cell
+    }
+    override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
+        let list = ip.section == 0 ? LibraryStore.shared.favorites : LibraryStore.shared.history
+        guard ip.row < list.count else { return }
+        navigationController?.pushViewController(DetailViewController(item: list[ip.row]), animated: true)
+    }
+}
+
+// MARK: - Detail
+
+final class DetailViewController: UIViewController {
     private var item: MediaItem
-    private let table = UITableView(frame: .zero, style: .insetGrouped)
-    private var streams = [StreamItem]()
-    private var loading = false
+    private let scroll = UIScrollView()
+    private let stack = UIStackView()
+    private let backdrop = UIImageView()
+    private let poster = UIImageView()
+    private let nameLabel = makeLabel("", size: 26, weight: .heavy)
+    private let metaLabel = makeLabel("", size: 14, weight: .semibold, color: Theme.secondary)
+    private let genreLabel = makeLabel("", size: 13, color: Theme.accent)
+    private let descLabel = makeLabel("", size: 15, color: UIColor(white: 0.88, alpha: 1))
+    private let peopleLabel = makeLabel("", size: 13, color: Theme.secondary)
+    private let favButton = UIButton(type: .system)
+    private let sourcesHeading = makeLabel("Watch", size: 20, weight: .bold)
+    private let sourcesStack = UIStackView()
+    private let episodesHeading = makeLabel("Episodes", size: 20, weight: .bold)
+    private let episodesStack = UIStackView()
+    private var selectedEpisode: Episode?
 
     init(item: MediaItem) { self.item = item; super.init(nibName: nil, bundle: nil) }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.backgroundColor = Theme.background
         title = item.name
-        view.backgroundColor = .systemBackground
-        table.frame = view.bounds
-        table.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        table.dataSource = self; table.delegate = self
-        table.register(UITableViewCell.self, forCellReuseIdentifier: "row")
-        view.addSubview(table)
-        buildHeader()
-        loadStreams()
-        if let type = item.type {
-            StremioClient.shared.metadata(type: type, id: item.id) { [weak self] result in
-                if case .success(let full) = result { self?.item = full; self?.title = full.name; self?.buildHeader() }
+        navigationItem.largeTitleDisplayMode = .never
+        LibraryStore.shared.recordHistory(item)
+
+        backdrop.contentMode = .scaleAspectFill; backdrop.clipsToBounds = true
+        backdrop.backgroundColor = Theme.card
+        poster.contentMode = .scaleAspectFill; poster.clipsToBounds = true
+        poster.layer.cornerRadius = 10; poster.backgroundColor = Theme.card
+        favButton.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
+        favButton.addTarget(self, action: #selector(toggleFav), for: .touchUpInside)
+        sourcesStack.axis = .vertical; sourcesStack.spacing = 8
+        episodesStack.axis = .vertical; episodesStack.spacing = 6
+        stack.axis = .vertical; stack.spacing = 12
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.layoutMargins = UIEdgeInsets(top: 0, left: 16, bottom: 32, right: 16)
+
+        let titleRow = UIStackView(arrangedSubviews: [poster, nameLabel])
+        titleRow.axis = .horizontal; titleRow.spacing = 14; titleRow.alignment = .top
+        poster.widthAnchor.constraint(equalToConstant: 92).isActive = true
+        poster.heightAnchor.constraint(equalToConstant: 138).isActive = true
+
+        [backdrop, titleRow, metaLabel, genreLabel, descLabel, peopleLabel,
+         favButton, episodesHeading, episodesStack, sourcesHeading, sourcesStack]
+            .forEach { stack.addArrangedSubview($0) }
+        backdrop.heightAnchor.constraint(equalToConstant: 230).isActive = true
+        // Backdrop spans edge to edge by offsetting stack margins visually via negative insets trick:
+        stack.setCustomSpacing(16, after: backdrop)
+
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll); scroll.addSubview(stack)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+            stack.widthAnchor.constraint(equalTo: scroll.widthAnchor)
+        ])
+        render()
+        loadMeta()
+    }
+
+    private func render() {
+        ImageLoader.shared.load(item.background ?? item.poster, into: backdrop)
+        ImageLoader.shared.load(item.poster, into: poster)
+        nameLabel.text = item.name
+        var parts = [String]()
+        if let r = item.ratingText { parts.append("★ \(r) IMDb") }
+        if let y = item.yearText { parts.append(y) }
+        if let rt = item.runtime, !rt.isEmpty { parts.append(rt) }
+        parts.append((item.type ?? "movie").capitalized)
+        metaLabel.text = parts.joined(separator: "  ·  ")
+        genreLabel.text = item.genres.joined(separator: " · ")
+        genreLabel.isHidden = item.genres.isEmpty
+        descLabel.text = item.description
+        descLabel.isHidden = (item.description ?? "").isEmpty
+        var people = [String]()
+        if !item.director.isEmpty { people.append("Director: \(item.director.joined(separator: ", "))") }
+        if !item.cast.isEmpty { people.append("Cast: \(item.cast.prefix(8).joined(separator: ", "))") }
+        people.append("IMDb: \(item.id)")
+        peopleLabel.text = people.joined(separator: "\n")
+        updateFavButton()
+        renderEpisodes()
+    }
+    private func updateFavButton() {
+        let fav = LibraryStore.shared.isFavorite(item)
+        favButton.setTitle(fav ? "♥  Favorited" : "♡  Add to Favorites", for: .normal)
+        favButton.setTitleColor(fav ? .systemRed : Theme.accent, for: .normal)
+        favButton.contentHorizontalAlignment = .leading
+    }
+    @objc private func toggleFav() {
+        LibraryStore.shared.toggleFavorite(item); updateFavButton()
+    }
+    private func loadMeta() {
+        StremioClient.shared.metadata(type: item.type ?? "movie", id: item.id) { [weak self] r in
+            guard let self = self else { return }
+            if case .success(let meta) = r {
+                self.item = meta
+                LibraryStore.shared.recordHistory(meta)
+                self.render()
+            }
+            if (self.item.type ?? "movie") == "movie" {
+                self.loadStreams(id: self.item.id)
+            } else if self.selectedEpisode == nil {
+                self.showSourcesMessage("Select an episode to see sources.")
             }
         }
     }
-
-    private func buildHeader() {
-        let container = UIView()
-        let poster = PosterView()
-        poster.load(item.poster)
-        let title = makeLabel(item.name, size: 23, weight: .bold)
-        let detail = makeLabel([item.releaseInfo, item.runtime, item.imdbRating.map { "★ \($0)" }].compactMap { $0 }.joined(separator: "  ·  "), size: 13, color: .secondaryLabel)
-        let overview = makeLabel(item.description ?? "No description available.", size: 14)
-        let stack = UIStackView(arrangedSubviews: [title, detail, overview])
-        stack.axis = .vertical; stack.spacing = 10
-        container.addSubview(poster); container.addSubview(stack)
-        poster.translatesAutoresizingMaskIntoConstraints = false; stack.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            poster.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
-            poster.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
-            poster.widthAnchor.constraint(equalToConstant: 112), poster.heightAnchor.constraint(equalToConstant: 164),
-            stack.leadingAnchor.constraint(equalTo: poster.trailingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
-            stack.topAnchor.constraint(equalTo: poster.topAnchor),
-            container.bottomAnchor.constraint(equalTo: poster.bottomAnchor, constant: 14)
-        ])
-        table.tableHeaderView = container
-        container.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 190)
-        table.tableHeaderView = container
-        table.reloadData()
-    }
-
-    private func loadStreams() {
-        loading = true
-        table.reloadData()
-        StremioClient.shared.streams(for: item, addons: AddonStore.shared.addons) { [weak self] values in
-            self?.loading = false; self?.streams = values; self?.table.reloadData()
+    private func renderEpisodes() {
+        episodesStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let episodes = (item.videos ?? []).filter { !$0.id.isEmpty && ($0.season ?? 0) > 0 }
+            .sorted { (($0.season ?? 0), ($0.episode ?? 0)) < (($1.season ?? 0), ($1.episode ?? 0)) }
+        episodesHeading.isHidden = episodes.isEmpty
+        episodesStack.isHidden = episodes.isEmpty
+        var currentSeason: Int? = nil
+        for ep in episodes {
+            if ep.season != currentSeason {
+                currentSeason = ep.season
+                episodesStack.addArrangedSubview(makeLabel("Season \(ep.season ?? 0)", size: 16, weight: .bold, color: Theme.secondary))
+            }
+            let b = UIButton(type: .system)
+            b.setTitle(ep.label, for: .normal)
+            b.setTitleColor(selectedEpisode?.id == ep.id ? Theme.accent : .white, for: .normal)
+            b.titleLabel?.font = .systemFont(ofSize: 15)
+            b.titleLabel?.numberOfLines = 2
+            b.contentHorizontalAlignment = .leading
+            b.backgroundColor = Theme.card
+            b.layer.cornerRadius = 8
+            b.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+            b.addAction(UIAction { [weak self] _ in
+                self?.selectedEpisode = ep
+                self?.renderEpisodes()
+                self?.loadStreams(id: ep.id)
+            }, for: .touchUpInside)
+            episodesStack.addArrangedSubview(b)
         }
     }
-
-    func numberOfSections(in tableView: UITableView) -> Int { 2 }
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        if section == 0 { return 1 }
-        return max(streams.count, loading || AddonStore.shared.addons.isEmpty ? 1 : 0)
+    private func showSourcesMessage(_ text: String) {
+        sourcesStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        sourcesStack.addArrangedSubview(makeLabel(text, size: 14, color: Theme.secondary))
     }
-    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 0 ? "Movie information" : "Available streams"
-    }
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "row", for: indexPath)
-        var config = cell.defaultContentConfiguration()
-        if indexPath.section == 0 {
-            config.text = "IMDb ID: \(item.id)"
-            config.secondaryText = (item.genres ?? []).joined(separator: " · ")
-            cell.accessoryType = .none
-        } else if loading {
-            config.text = "Checking installed providers…"
-            config.secondaryText = "Only providers you add are queried."
-            cell.accessoryType = .none
-        } else if streams.isEmpty {
-            config.text = "No streams found"
-            config.secondaryText = AddonStore.shared.addons.isEmpty ? "Add a compatible provider using the puzzle icon on the catalogue." : "No provider returned a stream for this title."
-            cell.accessoryType = .none
-        } else {
-            let stream = streams[indexPath.row]
-            config.text = stream.title ?? stream.name ?? "Stream \(indexPath.row + 1)"
-            config.secondaryText = stream.url != nil ? "Direct stream" : (stream.externalUrl != nil ? "Open provider" : "Unsupported stream type")
-            cell.accessoryType = .disclosureIndicator
+    private func loadStreams(id: String) {
+        let addons = AddonStore.shared.addons
+        guard !addons.isEmpty else {
+            showSourcesMessage("No providers installed yet. Add one in the Providers tab using its HTTPS manifest URL.")
+            return
         }
-        cell.contentConfiguration = config
-        return cell
+        showSourcesMessage("Loading sources…")
+        StremioClient.shared.streams(type: item.type ?? "movie", id: id, addons: addons) { [weak self] streams in
+            guard let self = self else { return }
+            self.sourcesStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            if streams.isEmpty {
+                self.showSourcesMessage("No provider returned a stream for this title.")
+                return
+            }
+            var currentAddon: String? = nil
+            for stream in streams {
+                if stream.addonName != currentAddon {
+                    currentAddon = stream.addonName
+                    self.sourcesStack.addArrangedSubview(
+                        makeLabel(stream.addonName, size: 14, weight: .bold, color: Theme.secondary))
+                }
+                let b = UIButton(type: .system)
+                b.setTitle("▶  \(stream.displayTitle)\n\(stream.kindText)", for: .normal)
+                b.setTitleColor(.white, for: .normal)
+                b.titleLabel?.font = .systemFont(ofSize: 14)
+                b.titleLabel?.numberOfLines = 0
+                b.contentHorizontalAlignment = .leading
+                b.backgroundColor = Theme.card
+                b.layer.cornerRadius = 8
+                b.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+                b.addAction(UIAction { [weak self] _ in self?.play(stream) }, for: .touchUpInside)
+                self.sourcesStack.addArrangedSubview(b)
+            }
+        }
     }
-    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        guard indexPath.section == 1, streams.indices.contains(indexPath.row) else { return }
-        let stream = streams[indexPath.row]
-        if let raw = stream.url, let url = URL(string: raw), ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
-            let player = AVPlayerViewController(); player.title = stream.title ?? item.name
-            player.player = AVPlayer(url: url)
-            navigationController?.pushViewController(player, animated: true); player.player?.play()
-        } else if let raw = stream.externalUrl, let url = URL(string: raw), url.scheme == "https" {
-            navigationController?.pushViewController(SFSafariViewController(url: url), animated: true)
+    private func play(_ stream: StreamItem) {
+        LibraryStore.shared.recordHistory(item)
+        if let urlString = stream.url, let url = URL(string: urlString),
+           ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            let player = AVPlayer(url: url)
+            let vc = AVPlayerViewController()
+            vc.player = player
+            present(vc, animated: true) { player.play() }
+        } else if let ext = stream.externalUrl, let url = URL(string: ext),
+                  url.scheme?.lowercased() == "https" {
+            present(SFSafariViewController(url: url), animated: true)
         } else {
-            let alert = UIAlertController(title: "Unsupported stream", message: "This result is not a direct HTTP video or HTTPS provider link supported by CineFinder.", preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "OK", style: .default)); present(alert, animated: true)
+            let reason = stream.infoHash != nil
+                ? "This is a torrent stream, which CineFinder does not play."
+                : (stream.ytId != nil
+                    ? "This is a YouTube stream, which CineFinder does not play."
+                    : "This stream format is not supported.")
+            let alert = UIAlertController(title: "Unsupported stream", message: reason, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            present(alert, animated: true)
         }
     }
 }
 
-// MARK: - Add-on manager
+// MARK: - Providers
 
-final class AddonManagerViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
-    private let table = UITableView(frame: .zero, style: .insetGrouped)
+final class AddonManagerViewController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Providers"
-        view.backgroundColor = .systemBackground
-        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .add, target: self, action: #selector(addProvider))
-        table.frame = view.bounds; table.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        table.dataSource = self; table.delegate = self
-        table.register(UITableViewCell.self, forCellReuseIdentifier: "addon")
-        view.addSubview(table)
+        view.backgroundColor = Theme.background
+        tableView.backgroundColor = Theme.background
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            barButtonSystemItem: .add, target: self, action: #selector(addTapped))
     }
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { AddonStore.shared.addons.count }
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "addon", for: indexPath)
-        let addon = AddonStore.shared.addons[indexPath.row]
-        var config = cell.defaultContentConfiguration()
-        config.text = addon.name
-        config.secondaryText = addon.manifestURL
-        cell.contentConfiguration = config
-        cell.accessoryType = .none
+    override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); tableView.reloadData() }
+    override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int {
+        max(AddonStore.shared.addons.count, 1)
+    }
+    override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        let cell = t.dequeueReusableCell(withIdentifier: "cell") ?? UITableViewCell(style: .subtitle, reuseIdentifier: "cell")
+        cell.backgroundColor = Theme.background
+        let addons = AddonStore.shared.addons
+        if addons.isEmpty {
+            cell.textLabel?.text = "No providers yet. Tap + and paste a provider's HTTPS manifest URL (…/manifest.json). Only add providers you are authorized to use."
+            cell.textLabel?.numberOfLines = 0
+            cell.textLabel?.textColor = Theme.secondary
+            cell.detailTextLabel?.text = nil
+        } else {
+            let a = addons[ip.row]
+            cell.textLabel?.text = a.name
+            cell.textLabel?.textColor = .white
+            cell.detailTextLabel?.text = a.manifestURL
+            cell.detailTextLabel?.textColor = Theme.secondary
+        }
         return cell
     }
-    @objc private func addProvider() {
-        let alert = UIAlertController(title: "Add provider", message: "Enter the HTTPS manifest.json URL of a Stremio-compatible provider that you are authorized to use.", preferredStyle: .alert)
-        alert.addTextField { field in field.placeholder = "https://provider.example/manifest.json"; field.keyboardType = .URL; field.autocapitalizationType = .none; field.autocorrectionType = .no }
+    override func tableView(_ t: UITableView, commit style: UITableViewCell.EditingStyle, forRowAt ip: IndexPath) {
+        guard style == .delete, ip.row < AddonStore.shared.addons.count else { return }
+        AddonStore.shared.remove(at: ip.row)
+        t.reloadData()
+    }
+    @objc private func addTapped() {
+        let alert = UIAlertController(title: "Add Provider",
+            message: "Paste the HTTPS manifest URL of a Stremio-compatible provider you are authorized to use.",
+            preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "https://…/manifest.json"; $0.keyboardType = .URL; $0.autocapitalizationType = .none }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Add", style: .default) { [weak self, weak alert] _ in
-            guard let text = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines), let url = URL(string: text) else { return }
-            StremioClient.shared.installAddon(manifestURL: url) { result in
-                switch result {
-                case .success(let addon):
-                    AddonStore.shared.add(addon); self?.table.reloadData()
-                case .failure(let error):
-                    let errorAlert = UIAlertController(title: "Could not add provider", message: error.localizedDescription, preferredStyle: .alert)
-                    errorAlert.addAction(UIAlertAction(title: "OK", style: .default)); self?.present(errorAlert, animated: true)
-                }
-            }
+        alert.addAction(UIAlertAction(title: "Add", style: .default) { [weak self] _ in
+            guard let text = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespaces),
+                  let url = URL(string: text) else { return }
+            self?.install(url)
         })
         present(alert, animated: true)
     }
-    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        let delete = UIContextualAction(style: .destructive, title: "Remove") { _, _, done in
-            AddonStore.shared.remove(at: indexPath.row); tableView.deleteRows(at: [indexPath], with: .automatic); done(true)
+    private func install(_ url: URL) {
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.center = view.center; spinner.startAnimating(); view.addSubview(spinner)
+        StremioClient.shared.installAddon(manifestURL: url) { [weak self] r in
+            spinner.removeFromSuperview()
+            guard let self = self else { return }
+            switch r {
+            case .success(let addon):
+                AddonStore.shared.add(addon); self.tableView.reloadData()
+            case .failure(let e):
+                let alert = UIAlertController(title: "Could not add provider",
+                    message: e.localizedDescription, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                self.present(alert, animated: true)
+            }
         }
-        return UISwipeActionsConfiguration(actions: [delete])
     }
 }
