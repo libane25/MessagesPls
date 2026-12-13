@@ -48,3 +48,6 @@ This project is an initial scaffold. Do not install experimental builds on a pri
 ## Credits and provenance
 
 The original binary was supplied by the repository owner for analysis. This repository does not include that third-party compiled binary. The reconstructed source should be treated as independent, experimental work until its behavior is validated.
+
+
+Build workflow: rootless development package on pushes to main. The current source is experimental and does not yet complete native Files-menu integration.
