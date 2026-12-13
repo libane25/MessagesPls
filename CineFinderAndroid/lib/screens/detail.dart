@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../downloads.dart';
+import '../debrid.dart';
 import '../models.dart';
 import '../store.dart';
 import '../widgets.dart';
@@ -116,27 +117,91 @@ class _DetailScreenState extends State<DetailScreen> {
 
   void _playStream(StreamItem stream, {String? episodeLabel}) {
     if (!stream.isDirect) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text(
-            'Torrent stream (infoHash) — not supported in this build. Direct URL streams play here.'),
-      ));
+      _resolveTorrent(stream, episodeLabel: episodeLabel);
       return;
     }
+    _openPlayer(stream.url!, episodeLabel: episodeLabel);
+  }
+
+  void _openPlayer(String url, {String? episodeLabel}) {
     final cont = Store.instance.continueFor(item.id);
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => PlayerScreen(
-          url: stream.url!,
-          title: episodeLabel == null ? item.name : '${item.name} · $episodeLabel',
+          url: url,
+          title: episodeLabel == null ? item.name : item.name + ' · ' + episodeLabel,
           meta: item,
           episodeId: _selectedEpisodeId,
-          startPositionSec:
-              cont?.streamUrl == stream.url ? cont!.positionSec : 0,
+          startPositionSec: cont?.streamUrl == url ? cont!.positionSec : 0,
           subtitleOptions: _subtitleOptions,
         ),
       ),
     );
+  }
+
+  Future<void> _resolveTorrent(StreamItem stream, {String? episodeLabel}) async {
+    if (stream.infoHash == null || stream.infoHash!.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('This provider did not return a playable URL or torrent hash.'),
+      ));
+      return;
+    }
+    final configured = await DebridService.instance.configured();
+    if (!mounted) return;
+    final available = DebridProvider.values.where((p) => configured[p] == true).toList();
+    if (available.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Connect Real-Debrid, TorBox or AllDebrid in Providers first.'),
+      ));
+      return;
+    }
+    final selected = await showModalBottomSheet<DebridProvider>(
+      context: context,
+      backgroundColor: kSurface,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const ListTile(
+            title: Text('Play with debrid', style: TextStyle(fontWeight: FontWeight.w800)),
+            subtitle: Text('Resolve this torrent through your account'),
+          ),
+          for (final p in available)
+            ListTile(
+              leading: const Icon(Icons.cloud_download_outlined, color: kAccent),
+              title: Text(p.label),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.pop(ctx, p),
+            ),
+          const SizedBox(height: 12),
+        ]),
+      ),
+    );
+    if (selected == null || !mounted) return;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const AlertDialog(
+        content: Row(children: [
+          SizedBox(width: 24, height: 24, child: CircularProgressIndicator()),
+          SizedBox(width: 18),
+          Expanded(child: Text('Resolving torrent… this can take a minute.')),
+        ]),
+      ),
+    );
+    try {
+      final url = await DebridService.instance.resolve(selected, stream);
+      if (!mounted) return;
+      Navigator.of(context, rootNavigator: true).pop();
+      _openPlayer(url, episodeLabel: episodeLabel);
+    } catch (e) {
+      if (!mounted) return;
+      Navigator.of(context, rootNavigator: true).pop();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Could not resolve torrent: $e'),
+        duration: const Duration(seconds: 6),
+      ));
+    }
   }
 
   Future<void> _downloadStream(StreamItem stream) async {
