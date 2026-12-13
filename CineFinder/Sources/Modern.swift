@@ -462,6 +462,8 @@ final class CinePlayerViewController: UIViewController,
     private let bottomBar = UIStackView()
     private let centerBar = UIStackView()
     private let playButton = UIButton(type: .system)
+    private let aspectButton = UIButton(type: .system)
+    private var aspectMode = "Fit"
     private let seekSlider = UISlider()
     private let timeLabel = makeLabel("0:00 / 0:00", size: 12, weight: .semibold)
     private let subtitleLabel = UILabel()
@@ -939,10 +941,21 @@ final class VLCPlayerViewController: UIViewController {
             self?.timer?.invalidate()
             self?.dismiss(animated: true)
         }, for: .touchUpInside)
-        let titleLabel = makeLabel(titleText, size: 16, weight: .bold)
+        let titleLabel = makeLabel(titleText, size: 15, weight: .bold)
         titleLabel.numberOfLines = 1
-        let top = UIStackView(arrangedSubviews: [close, titleLabel, UIView()])
+        titleLabel.lineBreakMode = .byTruncatingTail
+        aspectButton.setTitle("Fit", for: .normal)
+        aspectButton.setImage(UIImage(systemName: "aspectratio"), for: .normal)
+        aspectButton.tintColor = .white
+        aspectButton.setTitleColor(.white, for: .normal)
+        aspectButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        aspectButton.addTarget(self, action: #selector(chooseAspect), for: .touchUpInside)
+        let top = UIStackView(arrangedSubviews: [close, titleLabel, UIView(), aspectButton])
         top.axis = .horizontal; top.spacing = 10; top.alignment = .center
+        top.backgroundColor = UIColor.black.withAlphaComponent(0.58)
+        top.layer.cornerRadius = 14
+        top.isLayoutMarginsRelativeArrangement = true
+        top.layoutMargins = UIEdgeInsets(top: 7, left: 10, bottom: 7, right: 10)
 
         playButton.setImage(UIImage(systemName: "pause.fill",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 30)), for: .normal)
@@ -957,8 +970,26 @@ final class VLCPlayerViewController: UIViewController {
         seekSlider.addTarget(self, action: #selector(sliderChanged), for: .valueChanged)
         seekSlider.addTarget(self, action: #selector(sliderEnded),
                              for: [.touchUpInside, .touchUpOutside, .touchCancel])
-        let bottom = UIStackView(arrangedSubviews: [playButton, seekSlider, timeLabel])
-        bottom.axis = .horizontal; bottom.spacing = 10; bottom.alignment = .center
+        let rewind = UIButton(type: .system)
+        rewind.setImage(UIImage(systemName: "gobackward.10", withConfiguration: UIImage.SymbolConfiguration(pointSize: 21)), for: .normal)
+        rewind.tintColor = .white
+        rewind.addAction(UIAction { [weak self] _ in
+            guard let self = self, let p = self.mediaPlayer else { return }
+            p.time = VLCTime(int: max(0, p.time.intValue - 10000))
+        }, for: .touchUpInside)
+        let forward = UIButton(type: .system)
+        forward.setImage(UIImage(systemName: "goforward.10", withConfiguration: UIImage.SymbolConfiguration(pointSize: 21)), for: .normal)
+        forward.tintColor = .white
+        forward.addAction(UIAction { [weak self] _ in
+            guard let self = self, let p = self.mediaPlayer else { return }
+            p.time = VLCTime(int: p.time.intValue + 10000)
+        }, for: .touchUpInside)
+        let bottom = UIStackView(arrangedSubviews: [rewind, playButton, forward, seekSlider, timeLabel])
+        bottom.axis = .horizontal; bottom.spacing = 12; bottom.alignment = .center
+        bottom.backgroundColor = UIColor.black.withAlphaComponent(0.62)
+        bottom.layer.cornerRadius = 16
+        bottom.isLayoutMarginsRelativeArrangement = true
+        bottom.layoutMargins = UIEdgeInsets(top: 9, left: 12, bottom: 9, right: 12)
         indicator.textAlignment = .center
         indicator.backgroundColor = UIColor.black.withAlphaComponent(0.6)
         indicator.layer.cornerRadius = 10; indicator.clipsToBounds = true
@@ -976,8 +1007,8 @@ final class VLCPlayerViewController: UIViewController {
             top.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
             top.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
             top.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-            bottom.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            bottom.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            bottom.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            bottom.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
             bottom.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
             indicator.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             indicator.centerYAnchor.constraint(equalTo: view.centerYAnchor),
@@ -1004,6 +1035,29 @@ final class VLCPlayerViewController: UIViewController {
             }
             self.updateIcon()
         }
+    }
+
+    @objc private func chooseAspect() {
+        let options = ["Fit", "Fill", "Stretch", "Original"]
+        let sheet = UIAlertController(title: "Aspect ratio", message: "Choose how the video fits the screen.", preferredStyle: .actionSheet)
+        for option in options {
+            sheet.addAction(UIAlertAction(title: option == aspectMode ? "✓ " + option : option, style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                self.aspectMode = option
+                switch option {
+                case "Fill": self.videoView.contentMode = .scaleAspectFill
+                case "Stretch": self.videoView.contentMode = .scaleToFill
+                case "Original": self.videoView.contentMode = .center
+                default: self.videoView.contentMode = .scaleAspectFit
+                }
+                self.aspectButton.setTitle(option, for: .normal)
+                self.showIndicator("Aspect: " + option)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = aspectButton
+        sheet.popoverPresentationController?.sourceRect = aspectButton.bounds
+        present(sheet, animated: true)
     }
     private func fmt(_ s: Double) -> String {
         let total = max(0, Int(s))
