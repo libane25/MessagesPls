@@ -49,20 +49,8 @@ static NSString *MPLMIMETypeForURL(NSURL *url) {
         NSString *mime = type.preferredMIMEType;
         if (mime.length) return mime;
     }
-    CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension,
-        (__bridge CFStringRef)(url.pathExtension ?: @""), NULL);
-    if (uti) {
-        CFStringRef mimeRef = UTTypeCopyPreferredTagWithClass(uti, kUTTagClassMIMEType);
-        CFRelease(uti);
-        if (mimeRef) {
-            NSString *mime = [(__bridge NSString *)mimeRef copy];
-            CFRelease(mimeRef);
-            if (mime.length) return mime;
-        }
-    }
     return @"application/octet-stream";
 }
-
 static void MPLInsertFiles(NSArray<NSURL *> *urls) {
     UIViewController *compose=MPLCurrentComposeController();
     MPLLog(@"[MessagesPls] INSERT START count=%lu compose=%p class=%@",(unsigned long)urls.count,compose,compose ? NSStringFromClass(object_getClass(compose)) : @"nil");
