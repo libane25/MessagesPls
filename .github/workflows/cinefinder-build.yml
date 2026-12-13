@@ -1,0 +1,33 @@
+name: Build CineFinder IPA
+on:
+  push:
+    branches: [cinefinder]
+    paths:
+      - "CineFinder/**"
+      - ".github/workflows/cinefinder-build.yml"
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        working-directory: CineFinder
+        run: xcodegen generate
+      - name: Build unsigned iOS archive
+        working-directory: CineFinder
+        run: |
+          xcodebuild -project CineFinder.xcodeproj -scheme CineFinder -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/CineFinder.xcarchive" CODE_SIGNING_ALLOWED=NO archive
+      - name: Package IPA for TrollStore
+        run: |
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$RUNNER_TEMP/CineFinder.xcarchive/Products/Applications/CineFinder.app" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP"
+          zip -r CineFinder-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CineFinder-unsigned-IPA
+          path: ${{ runner.temp }}/CineFinder-unsigned.ipa
+          retention-days: 14
