@@ -154,7 +154,11 @@ class DebridService {
     if (fileId == null) throw Exception('TorBox has not returned a playable video file.');
     final uri = Uri.https('api.torbox.app', '/v1/api/torrents/requestdl',
       {'token': key, 'torrent_id': id, 'file_id': fileId.toString(), 'redirect': 'true'});
-    final response = await http.get(uri, headers: {'Authorization': 'Bearer ' + key}).timeout(const Duration(seconds: 25));
+    final request = http.Request('GET', uri)
+      ..followRedirects = false
+      ..headers['Authorization'] = 'Bearer ' + key;
+    final streamed = await request.send().timeout(const Duration(seconds: 25));
+    final response = await http.Response.fromStream(streamed);
     final location = response.headers['location'];
     if (location != null && location.startsWith('http')) return location;
     data = await _decode(response);
