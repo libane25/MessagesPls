@@ -17,7 +17,7 @@ app in `../CineFinder/` is untouched.
 - **Providers:** user-added Stremio add-on manifest URLs; one-tap official
   WatchHub + OpenSubtitles v3. No stream sources ship with the app.
   Direct URL streams play/download in-app. Hash-based torrent streams can
-  be resolved through connected Real-Debrid, TorBox or AllDebrid accounts.
+  be resolved through connected Real-Debrid, TorBox, Premiumize or AllDebrid accounts.
   Debrid API tokens are encrypted with Android Keystore; torrent trackers
   supplied by add-ons are carried into magnet links. Video file selection
   uses the provider file index when available, otherwise the largest video file.
