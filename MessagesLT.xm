@@ -70,6 +70,11 @@ static void MLTSnapBack(void) {
 // ---- Unread indicator colour (best-effort) ----
 static UIColor *MLTUnreadColor(void) {
     NSString *name = MLTPrefs[@"unreadColor"];
+    if (MLTBool(@"manualRead", NO)) {
+        NSString *manual = MLTPrefs[@"manualUnreadColor"];
+        if ([manual isKindOfClass:[NSString class]] &&
+            ![manual isEqualToString:@"default"]) name = manual;
+    }
     if (![name isKindOfClass:[NSString class]]) return nil;
     if ([name isEqualToString:@"blue"]) return UIColor.systemBlueColor;
     if ([name isEqualToString:@"red"]) return UIColor.systemRedColor;
@@ -132,6 +137,13 @@ static BOOL MLTShouldBlockMarkRead(id conversation) {
     if (MLTBool(@"autoReadGroupChats", NO) && MLTIsGroup(conversation)) return NO;
     return YES;
 }
+static void MLTMarkConversationRead(id conversation) {
+    if (conversation && [conversation respondsToSelector:@selector(markAllMessagesAsRead)]) {
+        MLTAllowMarkRead = YES;
+        [conversation markAllMessagesAsRead];
+        MLTAllowMarkRead = NO;
+    }
+}
 static id MLTConversationOf(id chatController) {
     SEL sel = NSSelectorFromString(@"conversation");
     if (chatController && [chatController respondsToSelector:sel]) {
@@ -171,6 +183,9 @@ static id MLTConversationOf(id chatController) {
 
 // Hide typing indicator: never report local typing.
 - (void)setLocalUserIsTyping:(BOOL)typing {
+    if (typing && MLTEnabled() && MLTBool(@"readOnTyping", NO)) {
+        MLTMarkConversationRead(self);
+    }
     if (MLTHideTyping() && typing) { %orig(NO); return; }
     %orig;
 }
@@ -207,12 +222,42 @@ static id MLTConversationOf(id chatController) {
 - (void)chatInputSentComposition:(id)composition {
     %orig;
     if (!MLTEnabled() || !MLTBool(@"markReadOnSend", NO)) return;
-    id conversation = MLTConversationOf(self);
-    if (conversation && [conversation respondsToSelector:@selector(markAllMessagesAsRead)]) {
-        MLTAllowMarkRead = YES;
-        [conversation markAllMessagesAsRead];
-        MLTAllowMarkRead = NO;
+    MLTMarkConversationRead(MLTConversationOf(self));
+}
+
+// Mark read on react/tapback.
+- (void)sendMessageAcknowledgment:(long long)ack
+                      forChatItem:(id)chatItem
+                previewController:(id)preview {
+    %orig;
+    if (MLTEnabled() && MLTBool(@"readOnReact", NO)) {
+        MLTMarkConversationRead(MLTConversationOf(self));
     }
+}
+
+// Optional in-conversation read/unread button (uses Messages' own
+// toggleUnreadState: if present on this iOS version).
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    if (!MLTEnabled() || !MLTBool(@"showReadUnreadButton", NO)) return;
+    if (![self respondsToSelector:@selector(toggleUnreadState:)]) return;
+    if (![self isKindOfClass:[UIViewController class]]) return;
+    UIViewController *vc = (UIViewController *)self;
+    static const void *kMLTButtonKey = &kMLTButtonKey;
+    if (objc_getAssociatedObject(self, kMLTButtonKey)) return;
+    UIBarButtonItem *item = [[UIBarButtonItem alloc]
+        initWithImage:[UIImage systemImageNamed:@"envelope.open"]
+                style:UIBarButtonItemStylePlain
+               target:self
+               action:@selector(toggleUnreadState:)];
+    NSMutableArray *items = [NSMutableArray array];
+    if (vc.navigationItem.rightBarButtonItems) {
+        [items addObjectsFromArray:vc.navigationItem.rightBarButtonItems];
+    }
+    [items addObject:item];
+    vc.navigationItem.rightBarButtonItems = items;
+    objc_setAssociatedObject(self, kMLTButtonKey, item,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 %end
