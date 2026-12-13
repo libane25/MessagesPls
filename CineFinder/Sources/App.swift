@@ -173,10 +173,9 @@ struct StreamItem: Decodable {
     let url: String?
     let externalUrl: String?
     let infoHash: String?
-    let sources: [String]?
     let ytId: String?
     var addonName: String = ""
-    enum CodingKeys: String, CodingKey { case name, title, url, externalUrl, infoHash, sources, ytId }
+    enum CodingKeys: String, CodingKey { case name, title, url, externalUrl, infoHash, ytId }
     var displayTitle: String {
         let t = (title?.isEmpty == false) ? title! : ((name?.isEmpty == false) ? name! : "Stream")
         return t.replacingOccurrences(of: "\n", with: " · ")
@@ -184,7 +183,7 @@ struct StreamItem: Decodable {
     var kindText: String {
         if url != nil { return "Direct stream" }
         if externalUrl != nil { return "External link" }
-        if infoHash != nil { return "Torrent download" }
+        if infoHash != nil { return "Torrent (unsupported)" }
         if ytId != nil { return "YouTube (unsupported)" }
         return "Unsupported"
     }
@@ -1212,12 +1211,12 @@ final class DetailViewController: UIViewController {
         } else if let ext = stream.externalUrl, let url = URL(string: ext),
                   url.scheme?.lowercased() == "https" {
             present(SFSafariViewController(url: url), animated: true)
-        } else if let hash = stream.infoHash, !hash.isEmpty {
-            TorrentPlaybackManager.shared.downloadAndPlay(infoHash: hash, trackerURLs: stream.sources ?? [], from: self)
         } else {
-            let reason = stream.ytId != nil
-                ? "This is a YouTube stream, which CineFinder does not play."
-                : "This stream format is not supported."
+            let reason = stream.infoHash != nil
+                ? "This is a torrent stream, which CineFinder does not play."
+                : (stream.ytId != nil
+                    ? "This is a YouTube stream, which CineFinder does not play."
+                    : "This stream format is not supported.")
             let alert = UIAlertController(title: "Unsupported stream", message: reason, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "OK", style: .default))
             present(alert, animated: true)
