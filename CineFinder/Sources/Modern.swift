@@ -463,7 +463,6 @@ final class CinePlayerViewController: UIViewController,
     private let centerBar = UIStackView()
     private let playButton = UIButton(type: .system)
     private let aspectButton = UIButton(type: .system)
-    private var aspectMode = "Fit"
     private let seekSlider = UISlider()
     private let timeLabel = makeLabel("0:00 / 0:00", size: 12, weight: .semibold)
     private let subtitleLabel = UILabel()
@@ -899,6 +898,8 @@ final class VLCPlayerViewController: UIViewController {
     private var timer: Timer?
     private let videoView = UIView()
     private let playButton = UIButton(type: .system)
+    private let aspectButton = UIButton(type: .system)
+    private var aspectMode = "Fit"
     private let seekSlider = UISlider()
     private let timeLabel = makeLabel("0:00 / 0:00", size: 12, weight: .semibold)
     private let indicator = makeLabel("", size: 15, weight: .bold)
