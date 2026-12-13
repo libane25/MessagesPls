@@ -78,7 +78,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         appearance.largeTitleTextAttributes = [.foregroundColor: UIColor.white]
         n.navigationBar.standardAppearance = appearance
         n.navigationBar.scrollEdgeAppearance = appearance
-        n.navigationBar.compactAppearance = appearance
+        if #available(iOS 15.0, *) {
+            n.navigationBar.compactAppearance = appearance
+        }
         n.navigationBar.tintColor = Theme.accent
         return n
     }
