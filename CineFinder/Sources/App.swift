@@ -871,6 +871,10 @@ final class SearchViewController: UIViewController, UICollectionViewDataSource,
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Theme.background
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            title: "Back", style: .plain, target: self, action: #selector(backToHome))
+        navigationItem.leftBarButtonItem?.image = UIImage(systemName: "chevron.left")
+        navigationItem.leftBarButtonItem?.title = "Home"
         searchBar.placeholder = "Search movies and series"
         searchBar.delegate = self
         searchBar.searchBarStyle = .minimal
@@ -914,6 +918,11 @@ final class SearchViewController: UIViewController, UICollectionViewDataSource,
             status.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
             status.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32)
         ])
+    }
+    @objc private func backToHome() {
+        searchBar.resignFirstResponder()
+        if let tabs = tabBarController { tabs.selectedIndex = 0 }
+        else { navigationController?.popViewController(animated: true) }
     }
     private func buildChips() {
         chipsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
