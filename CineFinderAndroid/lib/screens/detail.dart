@@ -476,7 +476,7 @@ class _DetailScreenState extends State<DetailScreen> {
                 : Colors.white.withValues(alpha: 0.12),
             shape: BoxShape.circle,
           ),
-          child: Icon(direct ? Icons.play_arrow : Icons.link_off,
+          child: Icon(direct ? Icons.play_arrow : (stream.isHashOnly ? Icons.cloud_download_outlined : Icons.link_off),
               color: Colors.white),
         ),
         title: Text(stream.headline,
@@ -491,7 +491,7 @@ class _DetailScreenState extends State<DetailScreen> {
                 onPressed: () => _downloadStream(stream),
               )
             : const Chip(
-                label: Text('External', style: TextStyle(fontSize: 11)),
+                label: Text(stream.isHashOnly ? 'Debrid' : 'External', style: TextStyle(fontSize: 11)),
                 visualDensity: VisualDensity.compact,
               ),
         onTap: () => _playStream(stream),
