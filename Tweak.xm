@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <stdlib.h>
 
 static void MPLDumpMethods(Class cls, BOOL classMethods) {
     if (!cls) return;
@@ -11,19 +12,15 @@ static void MPLDumpMethods(Class cls, BOOL classMethods) {
     for (unsigned int i = 0; i < count; i++) {
         SEL selector = method_getName(methods[i]);
         const char *types = method_getTypeEncoding(methods[i]);
-        NSLog(@"[MessagesPls][probe] %@ %@ %s",
-              classMethods ? @"+" : @"-", NSStringFromClass(cls),
-              sel_getName(selector));
-        if (types) {
-            NSLog(@"[MessagesPls][probe]   encoding=%s", types);
-        }
+        NSLog(@"[MessagesPls][probe] %@ %@ %s encoding=%s",
+              classMethods ? @"+" : "-", NSStringFromClass(cls),
+              sel_getName(selector), types ?: "(null)");
     }
     free(methods);
 }
 
 static void MPLRunRuntimeProbe(void) {
-    // These are investigation targets, not assumed integration points.
-    // The device's own runtime is authoritative for iOS 17.0.
+    // Investigation targets only; the target device's runtime is authoritative.
     NSArray<NSString *> *names = @[
         @"CKAppMenuDataSource",
         @"CKAppMenuItem",
@@ -54,22 +51,17 @@ static void MPLRunRuntimeProbe(void) {
 %ctor {
     @autoreleasepool {
         NSLog(@"[MessagesPls] experimental rootless build loaded");
-        // Run after UIKit has finished launching, when ChatKit is initialized.
-        CFNotificationCenterAddObserver(
-            CFNotificationCenterGetLocalCenter(),
-            NULL,
-            (CFNotificationCallback)^(CFNotificationCenterRef center,
-                                      void *observer,
-                                      CFStringRef name,
-                                      const void *object,
-                                      CFDictionaryRef userInfo) {
-                MPLRunRuntimeProbe();
-                CFNotificationCenterRemoveObserver(
-                    CFNotificationCenterGetLocalCenter(), NULL,
-                    CFSTR("UIApplicationDidFinishLaunchingNotification"), NULL);
-            },
-            CFSTR("UIApplicationDidFinishLaunchingNotification"),
-            NULL,
-            CFNotificationSuspensionBehaviorDeliverImmediately);
+        __block id observer = nil;
+        observer = [[NSNotificationCenter defaultCenter]
+            addObserverForName:UIApplicationDidFinishLaunchingNotification
+                        object:nil
+                         queue:NSOperationQueue.mainQueue
+                    usingBlock:^(__unused NSNotification *notification) {
+            MPLRunRuntimeProbe();
+            if (observer) {
+                [[NSNotificationCenter defaultCenter] removeObserver:observer];
+                observer = nil;
+            }
+        }];
     }
 }
