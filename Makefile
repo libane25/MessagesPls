@@ -8,6 +8,7 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME := MessagesLT
 MessagesLT_FILES := MessagesLT.xm
+MessagesLT_FRAMEWORKS := UIKit
 MessagesLT_CFLAGS := -fobjc-arc -fblocks -Wall -Wno-deprecated-declarations
 
 include $(THEOS_MAKE_PATH)/tweak.mk
