@@ -435,6 +435,7 @@ final class StremioClient {
 final class AddonStore {
     static let shared = AddonStore()
     private let key = "CineFinder.installedAddons"
+    private let disabledKey = "CineFinder.disabledAddonIDs"
     var addons: [InstalledAddon] {
         get {
             guard let data = UserDefaults.standard.data(forKey: key),
@@ -443,8 +444,21 @@ final class AddonStore {
         }
         set { if let d = try? JSONEncoder().encode(newValue) { UserDefaults.standard.set(d, forKey: key) } }
     }
-    func add(_ a: InstalledAddon) { addons = addons.filter { $0.id != a.id } + [a] }
-    func remove(at i: Int) { var l = addons; guard l.indices.contains(i) else { return }; l.remove(at: i); addons = l }
+    var disabledIDs: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: disabledKey) ?? []) }
+        set { UserDefaults.standard.set(Array(newValue), forKey: disabledKey) }
+    }
+    var enabledAddons: [InstalledAddon] { addons.filter { !disabledIDs.contains($0.id) } }
+    func setEnabled(_ enabled: Bool, id: String) {
+        var ids = disabledIDs
+        if enabled { ids.remove(id) } else { ids.insert(id) }
+        disabledIDs = ids
+    }
+    func add(_ a: InstalledAddon) { addons = addons.filter { $0.id != a.id } + [a]; setEnabled(true, id: a.id) }
+    func remove(at i: Int) {
+        var l = addons; guard l.indices.contains(i) else { return }
+        let removed = l.remove(at: i); addons = l; setEnabled(true, id: removed.id)
+    }
 }
 
 final class LibraryStore {
@@ -1455,7 +1469,7 @@ final class DetailViewController: UIViewController {
         sourcesStack.addArrangedSubview(makeLabel(text, size: 14, color: Theme.secondary))
     }
     private func loadStreams(id: String) {
-        let addons = AddonStore.shared.addons
+        let addons = AddonStore.shared.enabledAddons
         guard !addons.isEmpty else {
             showSourcesMessage("No providers installed yet. Add one in the Providers tab using its HTTPS manifest URL.")
             return
@@ -1538,96 +1552,184 @@ final class DetailViewController: UIViewController {
 // MARK: - Providers
 
 final class AddonManagerViewController: UITableViewController {
+    private let official: [(name: String, desc: String, url: String)] = [
+        ("WatchHub", "Legal availability information", "https://watchhub.strem.io/manifest.json"),
+        ("OpenSubtitles v3", "Subtitles and language tracks", "https://opensubtitles-v3.strem.io/manifest.json")
+    ]
+    private let tabs = UISegmentedControl(items: ["Installed", "Discover", "Filters", "Trackers"])
+    private var selectedTab = 0
+    private let filterKeys = ["Hide CAM / TS releases", "Prefer HD and 4K", "Show subtitles providers"]
+    private let filterDefaults = ["CineFinder.filter.cam", "CineFinder.filter.hd", "CineFinder.filter.subtitles"]
     override func viewDidLoad() {
         super.viewDidLoad()
+        title = "My Addons"
         view.backgroundColor = Theme.background
         tableView.backgroundColor = Theme.background
+        tableView.separatorColor = UIColor.white.withAlphaComponent(0.08)
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 76
+        tabs.selectedSegmentIndex = 0
+        tabs.addTarget(self, action: #selector(tabChanged), for: .valueChanged)
+        navigationItem.titleView = tabs
         navigationItem.rightBarButtonItem = UIBarButtonItem(
-            barButtonSystemItem: .add, target: self, action: #selector(addTapped))
+            image: UIImage(systemName: "plus"), style: .plain, target: self, action: #selector(addTapped))
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "addon")
     }
-    private let official: [(name: String, desc: String, url: String)] = [
-        ("WatchHub", "Where to watch legally (Netflix, iTunes, etc.)",
-         "https://watchhub.strem.io/manifest.json"),
-        ("OpenSubtitles v3", "Subtitles in many languages",
-         "https://opensubtitles-v3.strem.io/manifest.json")
-    ]
+    @objc private func tabChanged() { selectedTab = tabs.selectedSegmentIndex; tableView.reloadData() }
     override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); tableView.reloadData() }
-    override func numberOfSections(in t: UITableView) -> Int { 2 }
-    override func tableView(_ t: UITableView, titleForHeaderInSection s: Int) -> String? {
-        s == 0 ? "Official Providers (one tap)" : "Installed"
-    }
-    override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int {
-        s == 0 ? official.count : max(AddonStore.shared.addons.count, 1)
-    }
-    override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
-        let cell = t.dequeueReusableCell(withIdentifier: "cell") ?? UITableViewCell(style: .subtitle, reuseIdentifier: "cell")
-        cell.backgroundColor = Theme.background
-        if ip.section == 0 {
-            let o = official[ip.row]
-            let installed = AddonStore.shared.addons.contains { $0.manifestURL == o.url }
-            cell.textLabel?.text = o.name + (installed ? "  ✓" : "")
-            cell.textLabel?.textColor = .white
-            cell.detailTextLabel?.text = o.desc
-            cell.detailTextLabel?.textColor = Theme.secondary
-            cell.accessoryType = installed ? .checkmark : .disclosureIndicator
-            return cell
+    override func numberOfSections(in tableView: UITableView) -> Int { selectedTab == 0 ? 1 : (selectedTab == 1 ? 2 : 1) }
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        switch selectedTab {
+        case 0: return "YOUR ADDONS"
+        case 1: return section == 0 ? "RECOMMENDED" : "ADD BY MANIFEST URL"
+        case 2: return "STREAM PREFERENCES"
+        default: return "TRACKER SETTINGS"
         }
-        let addons = AddonStore.shared.addons
-        if addons.isEmpty {
-            cell.textLabel?.text = "No providers yet. Tap + and paste a provider's HTTPS manifest URL (…/manifest.json). Only add providers you are authorized to use."
-            cell.textLabel?.numberOfLines = 0
-            cell.textLabel?.textColor = Theme.secondary
-            cell.detailTextLabel?.text = nil
-        } else {
-            let a = addons[ip.row]
-            cell.textLabel?.text = a.name
-            cell.textLabel?.textColor = .white
-            cell.detailTextLabel?.text = a.manifestURL
-            cell.detailTextLabel?.textColor = Theme.secondary
+    }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        switch selectedTab {
+        case 0: return max(AddonStore.shared.addons.count, 1)
+        case 1: return section == 0 ? official.count : 1
+        case 2: return filterKeys.count
+        default: return 2
         }
+    }
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "addon", for: indexPath)
+        var content = cell.defaultContentConfiguration()
+        content.textProperties.color = .white
+        content.secondaryTextProperties.color = Theme.secondary
+        cell.backgroundColor = Theme.card
+        cell.accessoryView = nil
+        cell.accessoryType = .none
+        cell.selectionStyle = .default
+        switch selectedTab {
+        case 0:
+            let list = AddonStore.shared.addons
+            guard !list.isEmpty else {
+                content.text = "No addons installed"
+                content.secondaryText = "Tap + to add a Stremio-compatible HTTPS manifest."
+                content.textProperties.color = Theme.secondary
+                cell.accessoryType = .none
+                break
+            }
+            let addon = list[indexPath.row]
+            content.text = addon.name
+            content.secondaryText = addon.manifestURL
+            content.secondaryTextProperties.numberOfLines = 2
+            let toggle = UISwitch()
+            toggle.isOn = !AddonStore.shared.disabledIDs.contains(addon.id)
+            toggle.onTintColor = Theme.accent
+            toggle.tag = indexPath.row
+            toggle.addTarget(self, action: #selector(toggleAddon(_:)), for: .valueChanged)
+            cell.accessoryView = toggle
+            cell.accessoryType = .disclosureIndicator
+        case 1:
+            if indexPath.section == 0 {
+                let item = official[indexPath.row]
+                let installed = AddonStore.shared.addons.contains { $0.manifestURL == item.url }
+                content.text = item.name + (installed ? "  ✓" : "")
+                content.secondaryText = item.desc
+                cell.accessoryType = installed ? .checkmark : .disclosureIndicator
+            } else {
+                content.text = "Install from URL"
+                content.secondaryText = "Paste a provider manifest URL or stremio:// link."
+                cell.accessoryType = .disclosureIndicator
+            }
+        case 2:
+            content.text = filterKeys[indexPath.row]
+            content.secondaryText = "Saved on this device"
+            let toggle = UISwitch()
+            toggle.isOn = UserDefaults.standard.object(forKey: filterDefaults[indexPath.row]) as? Bool ?? (indexPath.row == 2)
+            toggle.tag = indexPath.row
+            toggle.addTarget(self, action: #selector(toggleFilter(_:)), for: .valueChanged)
+            cell.accessoryView = toggle
+        default:
+            content.text = indexPath.row == 0 ? "Custom trackers" : "Tracker privacy"
+            content.secondaryText = indexPath.row == 0
+                ? "Add tracker URLs through your torrent provider."
+                : "Only use trackers you trust. Tracker lists are supplied by your addon."
+            content.secondaryTextProperties.numberOfLines = 3
+        }
+        cell.contentConfiguration = content
         return cell
     }
-    override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
-        guard ip.section == 0, let url = URL(string: official[ip.row].url) else { return }
-        install(url)
+    @objc private func toggleAddon(_ sender: UISwitch) {
+        let list = AddonStore.shared.addons
+        guard list.indices.contains(sender.tag) else { return }
+        AddonStore.shared.setEnabled(sender.isOn, id: list[sender.tag].id)
+        tableView.reloadRows(at: [IndexPath(row: sender.tag, section: 0)], with: .none)
     }
-    override func tableView(_ t: UITableView, commit style: UITableViewCell.EditingStyle, forRowAt ip: IndexPath) {
-        guard ip.section == 1, style == .delete, ip.row < AddonStore.shared.addons.count else { return }
-        AddonStore.shared.remove(at: ip.row)
-        t.reloadData()
+    @objc private func toggleFilter(_ sender: UISwitch) {
+        guard filterDefaults.indices.contains(sender.tag) else { return }
+        UserDefaults.standard.set(sender.isOn, forKey: filterDefaults[sender.tag])
+    }
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        if selectedTab == 1 {
+            if indexPath.section == 0, official.indices.contains(indexPath.row),
+               let url = URL(string: official[indexPath.row].url) { install(url) }
+            else { addTapped() }
+        } else if selectedTab == 0, indexPath.row < AddonStore.shared.addons.count {
+            let addon = AddonStore.shared.addons[indexPath.row]
+            let alert = UIAlertController(title: addon.name, message: addon.manifestURL, preferredStyle: .actionSheet)
+            alert.addAction(UIAlertAction(title: "Refresh manifest", style: .default) { [weak self] _ in
+                if let url = URL(string: addon.manifestURL) { self?.install(url) }
+            })
+            alert.addAction(UIAlertAction(title: "Copy manifest URL", style: .default) { _ in
+                UIPasteboard.general.string = addon.manifestURL
+            })
+            alert.addAction(UIAlertAction(title: "Remove addon", style: .destructive) { [weak self] _ in
+                AddonStore.shared.remove(at: indexPath.row); self?.tableView.reloadData()
+            })
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            alert.popoverPresentationController?.sourceView = tableView
+            alert.popoverPresentationController?.sourceRect = tableView.rectForRow(at: indexPath)
+            present(alert, animated: true)
+        } else if selectedTab == 3, indexPath.row == 0 {
+            let alert = UIAlertController(title: "Custom trackers", message: "Tracker URLs are read from each provider's stream result. Add or edit trackers in the provider that supplies the torrent.", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default)); present(alert, animated: true)
+        }
     }
     @objc private func addTapped() {
-        let alert = UIAlertController(title: "Add Provider",
-            message: "Paste the HTTPS manifest URL of a Stremio-compatible provider you are authorized to use.",
-            preferredStyle: .alert)
-        alert.addTextField { $0.placeholder = "https://…/manifest.json"; $0.keyboardType = .URL; $0.autocapitalizationType = .none }
+        let alert = UIAlertController(title: "Add addon", message: "Paste a Stremio-compatible HTTPS manifest URL.", preferredStyle: .alert)
+        alert.addTextField { field in
+            field.placeholder = "https://example.com/manifest.json"
+            field.keyboardType = .URL
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+        }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Add", style: .default) { [weak self] _ in
-            guard let text = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespaces),
-                  let url = URL(string: text) else { return }
+        alert.addAction(UIAlertAction(title: "Install", style: .default) { [weak self] _ in
+            let value = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let normalized = value.hasPrefix("stremio://") ? "https://" + value.dropFirst("stremio://".count) : value
+            guard let url = URL(string: normalized) else { return }
             self?.install(url)
         })
         present(alert, animated: true)
     }
     private func install(_ url: URL) {
         let spinner = UIActivityIndicatorView(style: .large)
-        spinner.center = view.center; spinner.startAnimating(); view.addSubview(spinner)
-        StremioClient.shared.installAddon(manifestURL: url) { [weak self] r in
+        spinner.center = view.center
+        spinner.startAnimating()
+        view.addSubview(spinner)
+        StremioClient.shared.installAddon(manifestURL: url) { [weak self] result in
             spinner.removeFromSuperview()
             guard let self = self else { return }
-            switch r {
+            switch result {
             case .success(let addon):
-                AddonStore.shared.add(addon); self.tableView.reloadData()
-            case .failure(let e):
-                let alert = UIAlertController(title: "Could not add provider",
-                    message: e.localizedDescription, preferredStyle: .alert)
+                AddonStore.shared.add(addon)
+                self.tabs.selectedSegmentIndex = 0
+                self.selectedTab = 0
+                self.tableView.reloadData()
+            case .failure(let error):
+                let alert = UIAlertController(title: "Addon not installed", message: error.localizedDescription, preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "OK", style: .default))
                 self.present(alert, animated: true)
             }
         }
     }
 }
-
 extension MediaItem {
     init(resolvedFrom other: MediaItem, imdbId: String) {
         id = imdbId; type = other.type; name = other.name
