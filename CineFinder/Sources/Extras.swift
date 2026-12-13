@@ -166,9 +166,20 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
     private var pausingNames: Set<String> = []
     private var cancellingNames: Set<String> = []
     private var speedSamples: [String: (date: Date, bytes: Int64, mbps: Double)] = [:]
+    private var maxWritten: [String: Int64] = [:] // progress never goes backwards
+    private(set) var failedNames: Set<String> = []
+    private var knownURLs: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: "CineFinder.downloadURLs") as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "CineFinder.downloadURLs") }
+    }
+    func taskState(_ name: String) -> String {
+        if failedNames.contains(name) { return "Failed — tap Retry" }
+        if pausedNames.contains(name) { return "Paused" }
+        return "Downloading"
+    }
     private let pausedKey = "CineFinder.pausedDownloads" // name -> [url, written, expected]
     var activeNames: [String] {
-        Array(Set(progress.keys).union(pausedNames)).sorted()
+        Array(Set(progress.keys).union(pausedNames).union(failedNames)).sorted()
     }
     func isPaused(_ name: String) -> Bool { pausedNames.contains(name) }
     private func resumeDataURL(_ name: String) -> URL {
@@ -186,13 +197,28 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
         dict[name] = [url, String(b?.written ?? 0), String(b?.expected ?? -1)]
         UserDefaults.standard.set(dict, forKey: pausedKey)
     }
+    func retry(name: String) {
+        failedNames.remove(name)
+        // Prefer resume data if any, else restart from known URL.
+        if FileManager.default.fileExists(atPath: resumeDataURL(name).path) {
+            pausedNames.insert(name); resume(name: name); return
+        }
+        guard let urlString = knownURLs[name], let url = URL(string: urlString) else {
+            lastError = "Could not retry \(name): original URL not saved."
+            failedNames.insert(name)
+            NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
+            return
+        }
+        progress[name] = nil; bytes[name] = nil; maxWritten[name] = nil
+        start(url: url, name: name)
+    }
     func cancel(name: String) {
         cancellingNames.insert(name)
         pausedNames.remove(name)
         try? FileManager.default.removeItem(at: resumeDataURL(name))
         var dict = UserDefaults.standard.dictionary(forKey: pausedKey) as? [String: [String]] ?? [:]
         dict[name] = nil; UserDefaults.standard.set(dict, forKey: pausedKey)
-        progress[name] = nil; bytes[name] = nil; speedSamples[name] = nil; lastPost[name] = nil
+        progress[name] = nil; bytes[name] = nil; speedSamples[name] = nil; lastPost[name] = nil; maxWritten[name] = nil; failedNames.remove(name)
         session.getAllTasks { tasks in
             for task in tasks where task.taskDescription == name { task.cancel() }
         }
@@ -266,6 +292,13 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
         if let b = bytes[name], b.written > 0 {
             let sp = speedText(name)
             return "Downloading… \(fmt.string(fromByteCount: b.written)) so far" + (sp.isEmpty ? "" : " · \(sp)")
+        }
+        if failedNames.contains(name) {
+            if let b = bytes[name], b.expected > 0 {
+                let pct = Int(Double(b.written) / Double(b.expected) * 100)
+                return "Failed at \(pct)% · tap Retry"
+            }
+            return "Failed · tap Retry"
         }
         if pausedNames.contains(name) {
             if let b = bytes[name], b.expected > 0 {
@@ -377,8 +410,20 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
                         ?? dl.originalRequest?.url?.lastPathComponent
                         ?? "Download \(dl.taskIdentifier)"
                     self.names[dl.taskIdentifier] = name
-                    if self.progress[name] == nil { self.progress[name] = 0 }
-                    self.bytes[name] = (dl.countOfBytesReceived, dl.countOfBytesExpectedToReceive)
+                    // Preserve real counts; never reset progress to 0.
+                    let received = max(dl.countOfBytesReceived, self.maxWritten[name] ?? 0)
+                    self.maxWritten[name] = received
+                    let expected = dl.countOfBytesExpectedToReceive
+                    self.bytes[name] = (received, expected)
+                    if expected > 0 {
+                        self.progress[name] = max(self.progress[name] ?? 0,
+                                                  Double(received) / Double(expected))
+                    } else if self.progress[name] == nil {
+                        self.progress[name] = 0
+                    }
+                    if let u = dl.originalRequest?.url?.absoluteString {
+                        var urls = self.knownURLs; urls[name] = u; self.knownURLs = urls
+                    }
                 }
                 self.persistNames()
                 NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
@@ -404,6 +449,19 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
                 ? url.pathExtension.lowercased() : "mp4"
             fileName += ".\(ext)"
         }
+        // Dedupe: never start a second task for same file/URL — that was
+        // resetting progress to 0 and restarting downloads from scratch.
+        if pausedNames.contains(fileName) {
+            resume(name: fileName)
+            NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
+            return
+        }
+        if progress[fileName] != nil || failedNames.contains(fileName) {
+            // Already active (or failed awaiting Retry): show existing.
+            NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
+            return
+        }
+        var urls = knownURLs; urls[fileName] = url.absoluteString; knownURLs = urls
         lastError = nil
         if let free = Self.freeBytes(), free < 200_000_000 {
             lastError = "Low storage: only \(Self.freeText()) free. \(fileName) may not save. Free up space, then retry."
@@ -432,7 +490,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
            totalBytesExpectedToWrite <= 0 || totalBytesWritten < totalBytesExpectedToWrite {
             // Record bytes only; table reloads throttled to 1/sec so UI
             // work never competes with the download itself.
-            DispatchQueue.main.async { self.bytes[name] = (totalBytesWritten, totalBytesExpectedToWrite) }
+            DispatchQueue.main.async { let w = max(totalBytesWritten, self.maxWritten[name] ?? 0); self.maxWritten[name] = w; self.bytes[name] = (w, totalBytesExpectedToWrite) }
             return
         }
         lastPost[name] = now
@@ -447,9 +505,12 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
             } else {
                 self.speedSamples[name] = (now, totalBytesWritten, 0)
             }
-            self.bytes[name] = (totalBytesWritten, totalBytesExpectedToWrite)
+            let written = max(totalBytesWritten, self.maxWritten[name] ?? 0)
+            self.maxWritten[name] = written
+            self.bytes[name] = (written, totalBytesExpectedToWrite)
             if totalBytesExpectedToWrite > 0 {
-                self.progress[name] = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+                self.progress[name] = max(self.progress[name] ?? 0,
+                                          Double(written) / Double(totalBytesExpectedToWrite))
             }
             NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
         }
@@ -541,8 +602,12 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
             lastError = "\(name) failed: \(Self.errorDetail(error)) Free space: \(Self.freeText())."
         }
         DispatchQueue.main.async {
-            if !wasPausing {
-                self.progress[name] = nil; self.bytes[name] = nil
+            if wasCancelling {
+                self.progress[name] = nil; self.bytes[name] = nil; self.maxWritten[name] = nil
+            } else if !wasPausing {
+                // No automatic restart: keep progress, show Retry button.
+                self.failedNames.insert(name)
+                if self.progress[name] == nil { self.progress[name] = 0 }
             }
             self.lastPost[name] = nil; self.speedSamples[name] = nil
             NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
@@ -664,13 +729,15 @@ final class LiveViewController: UITableViewController, UIDocumentPickerDelegate 
     }
     private func downloadControls(name: String) -> UIView {
         let paused = DownloadManager.shared.isPaused(name)
+        let failed = DownloadManager.shared.failedNames.contains(name)
         let pauseBtn = UIButton(type: .system)
-        pauseBtn.setImage(UIImage(systemName: paused ? "play.circle.fill" : "pause.circle.fill",
+        pauseBtn.setImage(UIImage(systemName: failed ? "arrow.clockwise.circle.fill" : (paused ? "play.circle.fill" : "pause.circle.fill"),
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
         pauseBtn.tintColor = Theme.accent
-        pauseBtn.accessibilityLabel = paused ? "Resume download" : "Pause download"
+        pauseBtn.accessibilityLabel = failed ? "Retry download" : (paused ? "Resume download" : "Pause download")
         pauseBtn.addAction(UIAction { _ in
-            if paused { DownloadManager.shared.resume(name: name) }
+            if failed { DownloadManager.shared.retry(name: name) }
+            else if paused { DownloadManager.shared.resume(name: name) }
             else { DownloadManager.shared.pause(name: name) }
         }, for: .touchUpInside)
         let cancelBtn = UIButton(type: .system)
@@ -900,13 +967,15 @@ final class ChannelListViewController: UITableViewController, UISearchResultsUpd
     }
     private func downloadControls(name: String) -> UIView {
         let paused = DownloadManager.shared.isPaused(name)
+        let failed = DownloadManager.shared.failedNames.contains(name)
         let pauseBtn = UIButton(type: .system)
-        pauseBtn.setImage(UIImage(systemName: paused ? "play.circle.fill" : "pause.circle.fill",
+        pauseBtn.setImage(UIImage(systemName: failed ? "arrow.clockwise.circle.fill" : (paused ? "play.circle.fill" : "pause.circle.fill"),
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
         pauseBtn.tintColor = Theme.accent
-        pauseBtn.accessibilityLabel = paused ? "Resume download" : "Pause download"
+        pauseBtn.accessibilityLabel = failed ? "Retry download" : (paused ? "Resume download" : "Pause download")
         pauseBtn.addAction(UIAction { _ in
-            if paused { DownloadManager.shared.resume(name: name) }
+            if failed { DownloadManager.shared.retry(name: name) }
+            else if paused { DownloadManager.shared.resume(name: name) }
             else { DownloadManager.shared.pause(name: name) }
         }, for: .touchUpInside)
         let cancelBtn = UIButton(type: .system)
@@ -1033,13 +1102,15 @@ final class RemoteListViewController: UITableViewController {
     }
     private func downloadControls(name: String) -> UIView {
         let paused = DownloadManager.shared.isPaused(name)
+        let failed = DownloadManager.shared.failedNames.contains(name)
         let pauseBtn = UIButton(type: .system)
-        pauseBtn.setImage(UIImage(systemName: paused ? "play.circle.fill" : "pause.circle.fill",
+        pauseBtn.setImage(UIImage(systemName: failed ? "arrow.clockwise.circle.fill" : (paused ? "play.circle.fill" : "pause.circle.fill"),
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
         pauseBtn.tintColor = Theme.accent
-        pauseBtn.accessibilityLabel = paused ? "Resume download" : "Pause download"
+        pauseBtn.accessibilityLabel = failed ? "Retry download" : (paused ? "Resume download" : "Pause download")
         pauseBtn.addAction(UIAction { _ in
-            if paused { DownloadManager.shared.resume(name: name) }
+            if failed { DownloadManager.shared.retry(name: name) }
+            else if paused { DownloadManager.shared.resume(name: name) }
             else { DownloadManager.shared.pause(name: name) }
         }, for: .touchUpInside)
         let cancelBtn = UIButton(type: .system)
@@ -1333,13 +1404,15 @@ final class SettingsViewController: UITableViewController {
     }
     private func downloadControls(name: String) -> UIView {
         let paused = DownloadManager.shared.isPaused(name)
+        let failed = DownloadManager.shared.failedNames.contains(name)
         let pauseBtn = UIButton(type: .system)
-        pauseBtn.setImage(UIImage(systemName: paused ? "play.circle.fill" : "pause.circle.fill",
+        pauseBtn.setImage(UIImage(systemName: failed ? "arrow.clockwise.circle.fill" : (paused ? "play.circle.fill" : "pause.circle.fill"),
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
         pauseBtn.tintColor = Theme.accent
-        pauseBtn.accessibilityLabel = paused ? "Resume download" : "Pause download"
+        pauseBtn.accessibilityLabel = failed ? "Retry download" : (paused ? "Resume download" : "Pause download")
         pauseBtn.addAction(UIAction { _ in
-            if paused { DownloadManager.shared.resume(name: name) }
+            if failed { DownloadManager.shared.retry(name: name) }
+            else if paused { DownloadManager.shared.resume(name: name) }
             else { DownloadManager.shared.pause(name: name) }
         }, for: .touchUpInside)
         let cancelBtn = UIButton(type: .system)
@@ -1709,13 +1782,15 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
     }
     private func downloadControls(name: String) -> UIView {
         let paused = DownloadManager.shared.isPaused(name)
+        let failed = DownloadManager.shared.failedNames.contains(name)
         let pauseBtn = UIButton(type: .system)
-        pauseBtn.setImage(UIImage(systemName: paused ? "play.circle.fill" : "pause.circle.fill",
+        pauseBtn.setImage(UIImage(systemName: failed ? "arrow.clockwise.circle.fill" : (paused ? "play.circle.fill" : "pause.circle.fill"),
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
         pauseBtn.tintColor = Theme.accent
-        pauseBtn.accessibilityLabel = paused ? "Resume download" : "Pause download"
+        pauseBtn.accessibilityLabel = failed ? "Retry download" : (paused ? "Resume download" : "Pause download")
         pauseBtn.addAction(UIAction { _ in
-            if paused { DownloadManager.shared.resume(name: name) }
+            if failed { DownloadManager.shared.retry(name: name) }
+            else if paused { DownloadManager.shared.resume(name: name) }
             else { DownloadManager.shared.pause(name: name) }
         }, for: .touchUpInside)
         let cancelBtn = UIButton(type: .system)
@@ -1955,13 +2030,15 @@ final class DownloadsViewController: UITableViewController {
     }
     private func downloadControls(name: String) -> UIView {
         let paused = DownloadManager.shared.isPaused(name)
+        let failed = DownloadManager.shared.failedNames.contains(name)
         let pauseBtn = UIButton(type: .system)
-        pauseBtn.setImage(UIImage(systemName: paused ? "play.circle.fill" : "pause.circle.fill",
+        pauseBtn.setImage(UIImage(systemName: failed ? "arrow.clockwise.circle.fill" : (paused ? "play.circle.fill" : "pause.circle.fill"),
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
         pauseBtn.tintColor = Theme.accent
-        pauseBtn.accessibilityLabel = paused ? "Resume download" : "Pause download"
+        pauseBtn.accessibilityLabel = failed ? "Retry download" : (paused ? "Resume download" : "Pause download")
         pauseBtn.addAction(UIAction { _ in
-            if paused { DownloadManager.shared.resume(name: name) }
+            if failed { DownloadManager.shared.retry(name: name) }
+            else if paused { DownloadManager.shared.resume(name: name) }
             else { DownloadManager.shared.pause(name: name) }
         }, for: .touchUpInside)
         let cancelBtn = UIButton(type: .system)
