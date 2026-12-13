@@ -147,12 +147,13 @@ struct MediaItem: Codable, Equatable {
     let cast: [String]
     var videos: [Episode]?
     var trailerId: String?
+    var tmdbId: Int?
 
     static func == (a: MediaItem, b: MediaItem) -> Bool { a.id == b.id && a.type == b.type }
 
     enum CodingKeys: String, CodingKey {
         case id, imdb_id, type, name, poster, background, description, releaseInfo, year
-        case imdbRating, genres, genre, runtime, director, cast, videos, trailerStreams
+        case imdbRating, genres, genre, runtime, director, cast, videos, trailerStreams, tmdbId
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -173,6 +174,7 @@ struct MediaItem: Codable, Equatable {
         videos = try? c.decodeIfPresent([Lossy<Episode>].self, forKey: .videos)?.compactMap { $0.value } ?? nil
         let trailers = (try? c.decodeIfPresent([TrailerStream].self, forKey: .trailerStreams)) ?? nil
         trailerId = trailers?.first?.ytId
+        tmdbId = (try? c.decodeIfPresent(Int.self, forKey: .tmdbId)) ?? nil
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -189,6 +191,7 @@ struct MediaItem: Codable, Equatable {
         try c.encodeIfPresent(runtime, forKey: .runtime)
         try c.encode(director, forKey: .director)
         try c.encode(cast, forKey: .cast)
+        try c.encodeIfPresent(tmdbId, forKey: .tmdbId)
     }
     var yearText: String? {
         guard let y = year ?? releaseInfo, !y.isEmpty else { return nil }
@@ -731,6 +734,32 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         table.reloadData()
     }
     @objc private func load() {
+        guard !loading else { return }
+        if TMDBClient.isConfigured {
+            loading = true
+            if rows.isEmpty { spinner.startAnimating() }
+            errorLabel.isHidden = true; retry.isHidden = true
+            TMDBClient.homeRows { [weak self] tmdbRows, hero in
+                guard let self = self else { return }
+                if tmdbRows.isEmpty {
+                    // Fall back to Cinemeta.
+                    self.loading = false
+                    self.loadCinemeta()
+                    return
+                }
+                self.loading = false
+                self.spinner.stopAnimating()
+                self.table.refreshControl?.endRefreshing()
+                self.rows = tmdbRows
+                self.showSkeleton = false
+                self.heroItems = hero
+                self.rebuildLocalRows()
+            }
+            return
+        }
+        loadCinemeta()
+    }
+    private func loadCinemeta() {
         guard !loading else { return }
         loading = true
         if rows.isEmpty { spinner.startAnimating() }
@@ -1325,6 +1354,31 @@ final class DetailViewController: UIViewController {
         LibraryStore.shared.toggleFavorite(item); updateFavButton()
     }
     private func loadMeta() {
+        if item.id.hasPrefix("tmdb:") {
+            TMDBClient.resolveIMDbId(item) { [weak self] imdb in
+                guard let self = self else { return }
+                if let imdb = imdb {
+                    self.item = MediaItem(resolvedFrom: self.item, imdbId: imdb)
+                    self.render()
+                    self.loadMeta()
+                } else {
+                    // Fallback: Cinemeta title search.
+                    StremioClient.shared.search(type: self.item.type ?? "movie",
+                                                query: self.item.name) { [weak self] r in
+                        guard let self = self else { return }
+                        if case .success(let items) = r, let first = items.first {
+                            self.item = first
+                            self.render()
+                            self.loadMeta()
+                        } else {
+                            self.showSourcesMessage("Could not match this title to a catalogue entry.")
+                            self.loadSimilar()
+                        }
+                    }
+                }
+            }
+            return
+        }
         StremioClient.shared.metadata(type: item.type ?? "movie", id: item.id) { [weak self] r in
             guard let self = self else { return }
             if case .success(let meta) = r {
@@ -1569,5 +1623,18 @@ final class AddonManagerViewController: UITableViewController {
                 self.present(alert, animated: true)
             }
         }
+    }
+}
+
+extension MediaItem {
+    init(resolvedFrom other: MediaItem, imdbId: String) {
+        id = imdbId; type = other.type; name = other.name
+        poster = other.poster; background = other.background
+        description = other.description; releaseInfo = other.releaseInfo
+        year = other.year; imdbRating = other.imdbRating
+        genres = other.genres; runtime = other.runtime
+        director = other.director; cast = other.cast
+        videos = other.videos; trailerId = other.trailerId
+        tmdbId = other.tmdbId
     }
 }
