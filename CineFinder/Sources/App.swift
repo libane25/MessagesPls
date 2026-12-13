@@ -677,7 +677,7 @@ final class PosterGridViewController: UIViewController,
         let layout = UICollectionViewFlowLayout()
         layout.minimumLineSpacing = 16
         layout.minimumInteritemSpacing = 12
-        layout.sectionInset = UIEdgeInsets(top: 16, left: 16, right: 16, bottom: 16)
+        layout.sectionInset = UIEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
         collection = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
         collection.backgroundColor = .clear
         collection.dataSource = self; collection.delegate = self
