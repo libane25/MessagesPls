@@ -7,7 +7,7 @@ Native iOS app for TrollStore. Hybrid discovery: searchable openly licensed arch
 - Modular MovieSource protocol for future authorized adapters.
 
 ## Build
-GitHub Actions workflow builds an unsigned IPA on the `cinefinder` branch. Download the `CineFinder-unsigned-IPA` artifact from Actions and install with TrollStore.
+GitHub Actions workflow builds an unsigned IPA on the cinefinder branch. Download the CineFinder-unsigned-IPA artifact from Actions and install with TrollStore.
 
 This app does not extract DRM-protected manifests, bypass subscriptions or scrape unauthorized copyrighted streams. Rights metadata can be incomplete or incorrect; review before redistribution.
 
