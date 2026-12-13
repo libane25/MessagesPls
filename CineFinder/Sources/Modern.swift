@@ -1,0 +1,1199 @@
+import UIKit
+import AVKit
+import MediaPlayer
+import UserNotifications
+#if canImport(VLCKit)
+import VLCKit
+#endif
+
+// MARK: - Shared modern UI helpers
+
+final class GradientView: UIView {
+    private let gradient = CAGradientLayer()
+    init(colors: [UIColor], vertical: Bool = true) {
+        super.init(frame: .zero)
+        gradient.colors = colors.map { $0.cgColor }
+        gradient.startPoint = vertical ? CGPoint(x: 0.5, y: 0) : CGPoint(x: 0, y: 0.5)
+        gradient.endPoint = vertical ? CGPoint(x: 0.5, y: 1) : CGPoint(x: 1, y: 0.5)
+        layer.addSublayer(gradient)
+        isUserInteractionEnabled = false
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func layoutSubviews() { super.layoutSubviews(); gradient.frame = bounds }
+}
+
+func upgradedImageURL(_ s: String?) -> String? {
+    guard var s = s else { return nil }
+    s = s.replacingOccurrences(of: "/poster/small/", with: "/poster/medium/")
+    s = s.replacingOccurrences(of: "/background/medium/", with: "/background/large/")
+    s = s.replacingOccurrences(of: "/background/small/", with: "/background/large/")
+    return s
+}
+
+func pillButton(_ title: String, icon: String?, filled: Bool) -> UIButton {
+    let b = UIButton(type: .system)
+    b.setTitle(title, for: .normal)
+    if let icon = icon { b.setImage(UIImage(systemName: icon), for: .normal) }
+    b.titleLabel?.font = .systemFont(ofSize: 15, weight: .bold)
+    b.tintColor = filled ? .white : .white
+    b.setTitleColor(.white, for: .normal)
+    b.backgroundColor = filled ? Theme.accent : UIColor.white.withAlphaComponent(0.16)
+    b.layer.cornerRadius = 12
+    b.contentEdgeInsets = UIEdgeInsets(top: 11, left: 18, bottom: 11, right: 18)
+    b.imageEdgeInsets = UIEdgeInsets(top: 0, left: -4, bottom: 0, right: 4)
+    return b
+}
+
+// MARK: - Skeleton loading
+
+final class SkeletonCell: UITableViewCell {
+    static let reuse = "SkeletonCell"
+    private var blocks: [UIView] = []
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear; selectionStyle = .none
+        let title = UIView(); title.backgroundColor = Theme.card; title.layer.cornerRadius = 6
+        title.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(title)
+        NSLayoutConstraint.activate([
+            title.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
+            title.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            title.widthAnchor.constraint(equalToConstant: 170),
+            title.heightAnchor.constraint(equalToConstant: 20)
+        ])
+        blocks.append(title)
+        var prev: UIView? = nil
+        for _ in 0..<4 {
+            let card = UIView(); card.backgroundColor = Theme.card; card.layer.cornerRadius = 12
+            card.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(card)
+            NSLayoutConstraint.activate([
+                card.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12),
+                card.widthAnchor.constraint(equalToConstant: 132),
+                card.heightAnchor.constraint(equalToConstant: 198),
+                card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10)
+            ])
+            if let prev = prev {
+                card.leadingAnchor.constraint(equalTo: prev.trailingAnchor, constant: 12).isActive = true
+            } else {
+                card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16).isActive = true
+            }
+            blocks.append(card); prev = card
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { return }
+        for (i, b) in blocks.enumerated() {
+            b.layer.removeAllAnimations()
+            let anim = CABasicAnimation(keyPath: "opacity")
+            anim.fromValue = 0.45; anim.toValue = 1.0
+            anim.duration = 0.8; anim.autoreverses = true
+            anim.repeatCount = .infinity
+            anim.beginTime = CACurrentMediaTime() + Double(i) * 0.12
+            b.layer.add(anim, forKey: "shimmer")
+        }
+    }
+}
+
+// MARK: - Hero carousel
+
+final class HeroCarouselCell: UITableViewCell, UICollectionViewDataSource,
+    UICollectionViewDelegateFlowLayout {
+    static let reuse = "HeroCarouselCell"
+    var items: [MediaItem] = []
+    var onSelect: ((MediaItem) -> Void)?
+    private var collection: UICollectionView!
+    private let dots = UIPageControl()
+    private var timer: Timer?
+    private var page = 0
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear; selectionStyle = .none
+        let layout = UICollectionViewFlowLayout()
+        layout.scrollDirection = .horizontal
+        layout.minimumLineSpacing = 0
+        collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        collection.backgroundColor = .clear
+        collection.isPagingEnabled = true
+        collection.showsHorizontalScrollIndicator = false
+        collection.dataSource = self; collection.delegate = self
+        collection.register(HeroPageCell.self, forCellWithReuseIdentifier: HeroPageCell.reuse)
+        dots.currentPageIndicatorTintColor = Theme.accent
+        dots.pageIndicatorTintColor = UIColor.white.withAlphaComponent(0.35)
+        dots.isUserInteractionEnabled = false
+        [collection, dots].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false; contentView.addSubview($0)
+        }
+        NSLayoutConstraint.activate([
+            collection.topAnchor.constraint(equalTo: contentView.topAnchor),
+            collection.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            collection.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            collection.heightAnchor.constraint(equalToConstant: 460),
+            collection.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            dots.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+            dots.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8)
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func configure(_ newItems: [MediaItem]) {
+        if items.map({ $0.id }) != newItems.map({ $0.id }) {
+            items = newItems; page = 0
+            collection.reloadData()
+            collection.contentOffset = .zero
+        }
+        dots.numberOfPages = items.count
+        dots.currentPage = page
+        startTimer()
+    }
+    private func startTimer() {
+        timer?.invalidate()
+        guard items.count > 1 else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            guard let self = self, self.window != nil, !self.items.isEmpty else { return }
+            self.page = (self.page + 1) % self.items.count
+            self.collection.scrollToItem(at: IndexPath(item: self.page, section: 0),
+                                         at: .centeredHorizontally, animated: true)
+            self.dots.currentPage = self.page
+        }
+    }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { timer?.invalidate() } else { startTimer() }
+    }
+    func collectionView(_ cv: UICollectionView, numberOfItemsInSection s: Int) -> Int { items.count }
+    func collectionView(_ cv: UICollectionView, cellForItemAt ip: IndexPath) -> UICollectionViewCell {
+        let cell = cv.dequeueReusableCell(withReuseIdentifier: HeroPageCell.reuse, for: ip) as! HeroPageCell
+        let item = items[ip.item]
+        cell.configure(item)
+        cell.onDetails = { [weak self] in self?.onSelect?(item) }
+        return cell
+    }
+    func collectionView(_ cv: UICollectionView, layout l: UICollectionViewLayout,
+                        sizeForItemAt ip: IndexPath) -> CGSize {
+        CGSize(width: cv.bounds.width, height: 460)
+    }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        guard scrollView.bounds.width > 0 else { return }
+        page = Int(round(scrollView.contentOffset.x / scrollView.bounds.width))
+        dots.currentPage = page
+    }
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { timer?.invalidate() }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        startTimer()
+    }
+}
+
+final class HeroPageCell: UICollectionViewCell {
+    static let reuse = "HeroPageCell"
+    var onDetails: (() -> Void)?
+    private let backdrop = UIImageView()
+    private let name = makeLabel("", size: 34, weight: .heavy)
+    private let meta = makeLabel("", size: 14, weight: .semibold, color: Theme.secondary)
+    private let overview = makeLabel("", size: 14, color: UIColor(white: 0.85, alpha: 1))
+    private let detailsButton = pillButton("Details", icon: "info.circle.fill", filled: true)
+    private let sourcesButton = pillButton("Watch", icon: "play.fill", filled: false)
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backdrop.contentMode = .scaleAspectFill; backdrop.clipsToBounds = true
+        backdrop.backgroundColor = Theme.card
+        let shade = GradientView(colors: [UIColor.black.withAlphaComponent(0.05),
+                                          UIColor.black.withAlphaComponent(0.55),
+                                          Theme.background])
+        overview.numberOfLines = 3
+        let buttons = UIStackView(arrangedSubviews: [sourcesButton, detailsButton])
+        buttons.axis = .horizontal; buttons.spacing = 10
+        let stack = UIStackView(arrangedSubviews: [name, meta, overview, buttons])
+        stack.axis = .vertical; stack.spacing = 8; stack.alignment = .leading
+        [backdrop, shade, stack].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false; contentView.addSubview($0)
+        }
+        NSLayoutConstraint.activate([
+            backdrop.topAnchor.constraint(equalTo: contentView.topAnchor),
+            backdrop.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            backdrop.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            backdrop.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            shade.topAnchor.constraint(equalTo: contentView.topAnchor),
+            shade.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            shade.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            shade.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -18),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -36)
+        ])
+        detailsButton.addAction(UIAction { [weak self] _ in self?.onDetails?() }, for: .touchUpInside)
+        sourcesButton.addAction(UIAction { [weak self] _ in self?.onDetails?() }, for: .touchUpInside)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func configure(_ item: MediaItem) {
+        ImageLoader.shared.load(item.background ?? item.poster, into: backdrop)
+        name.text = item.name
+        var parts = [String]()
+        if let r = item.ratingText { parts.append("★ \(r)") }
+        if let y = item.yearText { parts.append(y) }
+        if !item.genres.isEmpty { parts.append(item.genres.prefix(3).joined(separator: " · ")) }
+        meta.text = parts.joined(separator: "   ")
+        overview.text = item.description
+        overview.isHidden = (item.description ?? "").isEmpty
+    }
+}
+
+// MARK: - Profiles / PIN / Kids
+
+struct Profile: Codable, Equatable {
+    let id: String
+    var name: String
+    var colorIndex: Int
+}
+
+enum AppSettings {
+    static let profileColors: [UIColor] = [
+        UIColor(red: 0.85, green: 0.15, blue: 0.25, alpha: 1),
+        UIColor(red: 0.45, green: 0.35, blue: 1.0, alpha: 1),
+        UIColor(red: 0.1, green: 0.65, blue: 0.55, alpha: 1),
+        UIColor(red: 0.95, green: 0.55, blue: 0.1, alpha: 1),
+        UIColor(red: 0.2, green: 0.5, blue: 0.95, alpha: 1)
+    ]
+    static var profiles: [Profile] {
+        get {
+            if let d = UserDefaults.standard.data(forKey: "CineFinder.profiles"),
+               let v = try? JSONDecoder().decode([Profile].self, from: d), !v.isEmpty { return v }
+            return [Profile(id: "main", name: "Main", colorIndex: 1)]
+        }
+        set {
+            if let d = try? JSONEncoder().encode(newValue) {
+                UserDefaults.standard.set(d, forKey: "CineFinder.profiles")
+            }
+        }
+    }
+    static var currentProfile: Profile {
+        let id = UserDefaults.standard.string(forKey: "CineFinder.currentProfile") ?? "main"
+        return profiles.first { $0.id == id } ?? profiles[0]
+    }
+    static func selectProfile(_ p: Profile) {
+        UserDefaults.standard.set(p.id, forKey: "CineFinder.currentProfile")
+    }
+    static func addProfile(name: String) {
+        var list = profiles
+        list.append(Profile(id: UUID().uuidString, name: name,
+                            colorIndex: list.count % profileColors.count))
+        profiles = list
+    }
+    static var kidsMode: Bool {
+        get { UserDefaults.standard.bool(forKey: "CineFinder.kidsMode") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "CineFinder.kidsMode")
+            NotificationCenter.default.post(name: .cineTabsChanged, object: nil)
+        }
+    }
+    static var notificationsOn: Bool {
+        get { UserDefaults.standard.bool(forKey: "CineFinder.episodeNotifications") }
+        set { UserDefaults.standard.set(newValue, forKey: "CineFinder.episodeNotifications") }
+    }
+    // PIN stored as salted FNV-1a hash (obfuscation-grade, not Keychain).
+    private static func pinHash(_ pin: String) -> String {
+        var hash: UInt64 = 1469598103934665603
+        for byte in ("cinefinder:\(pin)").utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1099511628211
+        }
+        return String(hash, radix: 16)
+    }
+    static var hasPIN: Bool {
+        UserDefaults.standard.string(forKey: "CineFinder.pinHash") != nil
+    }
+    static func setPIN(_ pin: String?) {
+        if let pin = pin {
+            UserDefaults.standard.set(pinHash(pin), forKey: "CineFinder.pinHash")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "CineFinder.pinHash")
+        }
+    }
+    static func checkPIN(_ pin: String) -> Bool {
+        UserDefaults.standard.string(forKey: "CineFinder.pinHash") == pinHash(pin)
+    }
+}
+
+extension Notification.Name {
+    static let cineTabsChanged = Notification.Name("CineFinder.tabsChanged")
+}
+
+final class PINLockViewController: UIViewController {
+    var onUnlock: (() -> Void)?
+    private let field = UITextField()
+    private let error = makeLabel("", size: 14, color: .systemRed)
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.background
+        let title = makeLabel("Enter PIN", size: 28, weight: .heavy)
+        title.textAlignment = .center
+        field.placeholder = "4-digit PIN"
+        field.keyboardType = .numberPad
+        field.isSecureTextEntry = true
+        field.textAlignment = .center
+        field.font = .systemFont(ofSize: 28, weight: .bold)
+        field.textColor = .white
+        field.backgroundColor = Theme.card
+        field.layer.cornerRadius = 14
+        field.delegate = self
+        error.textAlignment = .center
+        let unlock = pillButton("Unlock", icon: "lock.open.fill", filled: true)
+        unlock.addAction(UIAction { [weak self] _ in self?.tryUnlock() }, for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [title, field, error, unlock])
+        stack.axis = .vertical; stack.spacing = 16; stack.alignment = .fill
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 48),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -48),
+            field.heightAnchor.constraint(equalToConstant: 60)
+        ])
+    }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        field.becomeFirstResponder()
+    }
+    private func tryUnlock() {
+        if AppSettings.checkPIN(field.text ?? "") {
+            dismiss(animated: true) { [weak self] in self?.onUnlock?() }
+        } else {
+            error.text = "Wrong PIN"
+            field.text = ""
+        }
+    }
+}
+extension PINLockViewController: UITextFieldDelegate {
+    func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange,
+                   replacementString string: String) -> Bool {
+        let new = ((textField.text ?? "") as NSString)
+            .replacingCharacters(in: range, with: string)
+        if new.count == 4 {
+            textField.text = new
+            DispatchQueue.main.async { [weak self] in self?.tryUnlock() }
+            return false
+        }
+        return new.count <= 4
+    }
+}
+
+// MARK: - iCloud sync (guarded; TrollStore may lack entitlement)
+
+enum CloudSync {
+    private static let keys = ["CineFinder.favorites", "CineFinder.history",
+                               "CineFinder.installedAddons", "CineFinder.profiles"]
+    static func pull() {
+        let store = NSUbiquitousKeyValueStore.default
+        guard store.synchronize() else { return }
+        for key in keys {
+            if let data = store.data(forKey: key), !data.isEmpty {
+                UserDefaults.standard.set(data, forKey: key)
+            }
+        }
+    }
+    static func push() {
+        let store = NSUbiquitousKeyValueStore.default
+        for key in keys {
+            if let data = UserDefaults.standard.data(forKey: key) {
+                store.set(data, forKey: key)
+            }
+        }
+        store.synchronize()
+    }
+}
+
+// MARK: - New episode notifications
+
+enum EpisodeNotifier {
+    static func requestPermission() {
+        UNUserNotificationCenter.current()
+            .requestAuthorization(options: [.alert, .badge, .sound]) { _, _ in }
+    }
+    static func checkFavorites() {
+        guard AppSettings.notificationsOn else { return }
+        let series = LibraryStore.shared.favorites.filter { ($0.type ?? "") == "series" }
+        guard !series.isEmpty else { return }
+        var counts = UserDefaults.standard.dictionary(forKey: "CineFinder.episodeCounts")
+            as? [String: Int] ?? [:]
+        for item in series {
+            StremioClient.shared.metadata(type: "series", id: item.id) { r in
+                guard case .success(let meta) = r else { return }
+                let count = (meta.videos ?? []).filter { ($0.season ?? 0) > 0 }.count
+                let old = counts[item.id]
+                counts[item.id] = count
+                UserDefaults.standard.set(counts, forKey: "CineFinder.episodeCounts")
+                if let old = old, count > old {
+                    let content = UNMutableNotificationContent()
+                    content.title = "New episode"
+                    content.body = "\(item.name) has \(count - old) new episode(s)."
+                    content.sound = .default
+                    let req = UNNotificationRequest(
+                        identifier: "ep-\(item.id)-\(count)", content: content, trigger: nil)
+                    UNUserNotificationCenter.current().add(req)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Custom player (gestures, PiP, AirPlay, speed, aspect, subtitles)
+
+final class CinePlayerViewController: UIViewController,
+    AVPictureInPictureControllerDelegate {
+    private let url: URL
+    private let titleText: String
+    private let resumeKey: String
+    private var player: AVPlayer!
+    private var playerLayer: AVPlayerLayer!
+    private var pipController: AVPictureInPictureController?
+    private var timeObserver: Any?
+    private var controlsVisible = true
+    private var hideWork: DispatchWorkItem?
+    private var isSeeking = false
+    private var aspectFill = false
+    private var rates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+    private var rateIndex = 2
+
+    private let controls = UIView()
+    private let topBar = UIStackView()
+    private let bottomBar = UIStackView()
+    private let playButton = UIButton(type: .system)
+    private let seekSlider = UISlider()
+    private let timeLabel = makeLabel("0:00 / 0:00", size: 12, weight: .semibold)
+    private let subtitleLabel = UILabel()
+    private let indicator = makeLabel("", size: 15, weight: .bold)
+    private let spinner = UIActivityIndicatorView(style: .large)
+    private var volumeSlider: UISlider?
+
+    init(url: URL, title: String, resumeKey: String) {
+        self.url = url; self.titleText = title; self.resumeKey = resumeKey
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .fullScreen
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var prefersStatusBarHidden: Bool { true }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .allButUpsideDown }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+
+        let item = AVPlayerItem(url: url)
+        player = AVPlayer(playerItem: item)
+        player.allowsExternalPlayback = true
+        player.usesExternalPlaybackWhileExternalScreenIsActive = true
+        playerLayer = AVPlayerLayer(player: player)
+        playerLayer.videoGravity = .resizeAspect
+        playerLayer.frame = view.bounds
+        view.layer.addSublayer(playerLayer)
+
+        if let pos = ProgressStore.shared.position(for: resumeKey), pos > 10 {
+            player.seek(to: CMTime(seconds: pos, preferredTimescale: 600))
+        }
+        buildControls()
+        buildGestures()
+        if AVPictureInPictureController.isPictureInPictureSupported() {
+            pipController = AVPictureInPictureController(playerLayer: playerLayer)
+            pipController?.delegate = self
+            if #available(iOS 14.2, *) {
+                pipController?.canStartPictureInPictureAutomaticallyFromInline = true
+            }
+        }
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.5, preferredTimescale: 2), queue: .main) { [weak self] time in
+            guard let self = self else { return }
+            let seconds = time.seconds
+            guard seconds.isFinite else { return }
+            let dur = self.player.currentItem?.duration.seconds ?? 0
+            if dur.isFinite, dur > 0 {
+                if !self.isSeeking {
+                    self.seekSlider.value = Float(seconds / dur)
+                }
+                self.timeLabel.text = "\(self.fmt(seconds)) / \(self.fmt(dur))"
+                self.spinner.stopAnimating()
+                ProgressStore.shared.save(key: self.resumeKey, title: self.titleText,
+                                          seconds: seconds, duration: dur)
+            }
+            let subTime = seconds - SubtitleStore.shared.delay
+            self.subtitleLabel.text = SubtitleStore.shared.text(at: subTime)
+            self.subtitleLabel.isHidden = (self.subtitleLabel.text ?? "").isEmpty
+            self.updatePlayIcon()
+        }
+        spinner.startAnimating()
+        player.play()
+        scheduleHide()
+    }
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        playerLayer?.frame = view.bounds
+    }
+    deinit {
+        if let observer = timeObserver { player?.removeTimeObserver(observer) }
+    }
+    private func fmt(_ s: Double) -> String {
+        let total = max(0, Int(s))
+        if total >= 3600 {
+            return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+        }
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+    private func iconButton(_ name: String, size: CGFloat = 22) -> UIButton {
+        let b = UIButton(type: .system)
+        b.setImage(UIImage(systemName: name,
+                           withConfiguration: UIImage.SymbolConfiguration(pointSize: size)),
+                   for: .normal)
+        b.tintColor = .white
+        b.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        return b
+    }
+    private func buildControls() {
+        controls.backgroundColor = UIColor.black.withAlphaComponent(0.25)
+        controls.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(controls)
+        NSLayoutConstraint.activate([
+            controls.topAnchor.constraint(equalTo: view.topAnchor),
+            controls.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            controls.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            controls.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        let close = iconButton("xmark")
+        close.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
+        let titleLabel = makeLabel(titleText, size: 16, weight: .bold)
+        titleLabel.numberOfLines = 1
+        let airplay = AVRoutePickerView()
+        airplay.tintColor = .white
+        airplay.activeTintColor = Theme.accent
+        airplay.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        airplay.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        let pip = iconButton("pip.enter")
+        pip.addAction(UIAction { [weak self] _ in
+            if self?.pipController?.isPictureInPictureActive == true {
+                self?.pipController?.stopPictureInPicture()
+            } else {
+                self?.pipController?.startPictureInPicture()
+            }
+        }, for: .touchUpInside)
+        let speed = UIButton(type: .system)
+        speed.setTitle("1×", for: .normal)
+        speed.setTitleColor(.white, for: .normal)
+        speed.titleLabel?.font = .systemFont(ofSize: 15, weight: .bold)
+        speed.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        speed.addAction(UIAction { [weak self, weak speed] _ in
+            guard let self = self else { return }
+            self.rateIndex = (self.rateIndex + 1) % self.rates.count
+            let rate = self.rates[self.rateIndex]
+            self.player.rate = rate
+            speed?.setTitle(rate == 1 ? "1×" : "\(rate)×", for: .normal)
+            self.showIndicator("Speed \(rate)×")
+        }, for: .touchUpInside)
+        let aspect = iconButton("aspectratio")
+        aspect.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.aspectFill.toggle()
+            self.playerLayer.videoGravity = self.aspectFill ? .resizeAspectFill : .resizeAspect
+            self.showIndicator(self.aspectFill ? "Fill screen" : "Fit screen")
+        }, for: .touchUpInside)
+        let subs = iconButton("captions.bubble")
+        subs.addAction(UIAction { [weak self] _ in self?.subtitleMenu() }, for: .touchUpInside)
+
+        topBar.axis = .horizontal; topBar.spacing = 4; topBar.alignment = .center
+        [close, titleLabel, UIView(), subs, aspect, speed, airplay, pip]
+            .forEach { topBar.addArrangedSubview($0) }
+
+        playButton.setImage(UIImage(systemName: "pause.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 30)), for: .normal)
+        playButton.tintColor = .white
+        playButton.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        playButton.addAction(UIAction { [weak self] _ in self?.togglePlay() }, for: .touchUpInside)
+        let back = iconButton("gobackward.10", size: 26)
+        back.addAction(UIAction { [weak self] _ in self?.seek(by: -10) }, for: .touchUpInside)
+        let fwd = iconButton("goforward.10", size: 26)
+        fwd.addAction(UIAction { [weak self] _ in self?.seek(by: 10) }, for: .touchUpInside)
+        seekSlider.minimumValue = 0; seekSlider.maximumValue = 1
+        seekSlider.minimumTrackTintColor = Theme.accent
+        seekSlider.addTarget(self, action: #selector(sliderChanged), for: .valueChanged)
+        seekSlider.addTarget(self, action: #selector(sliderEnded),
+                             for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        bottomBar.axis = .horizontal; bottomBar.spacing = 8; bottomBar.alignment = .center
+        [playButton, back, fwd, seekSlider, timeLabel]
+            .forEach { bottomBar.addArrangedSubview($0) }
+
+        subtitleLabel.numberOfLines = 0
+        subtitleLabel.textAlignment = .center
+        subtitleLabel.textColor = .white
+        subtitleLabel.font = .systemFont(ofSize: SubtitleStore.shared.fontSize, weight: .semibold)
+        subtitleLabel.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        subtitleLabel.layer.cornerRadius = 6
+        subtitleLabel.clipsToBounds = true
+        indicator.textAlignment = .center
+        indicator.backgroundColor = UIColor.black.withAlphaComponent(0.6)
+        indicator.layer.cornerRadius = 10
+        indicator.clipsToBounds = true
+        indicator.alpha = 0
+
+        // Hidden MPVolumeView: its slider controls system volume.
+        let volumeView = MPVolumeView(frame: CGRect(x: -100, y: -100, width: 10, height: 10))
+        volumeView.alpha = 0.01
+        view.addSubview(volumeView)
+        DispatchQueue.main.async { [weak self] in
+            self?.volumeSlider = volumeView.subviews.compactMap { $0 as? UISlider }.first
+        }
+
+        [topBar, bottomBar, subtitleLabel, indicator, spinner].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false
+            controls.addSubview($0)
+        }
+        NSLayoutConstraint.activate([
+            topBar.topAnchor.constraint(equalTo: controls.safeAreaLayoutGuide.topAnchor, constant: 4),
+            topBar.leadingAnchor.constraint(equalTo: controls.leadingAnchor, constant: 8),
+            topBar.trailingAnchor.constraint(equalTo: controls.trailingAnchor, constant: -8),
+            bottomBar.leadingAnchor.constraint(equalTo: controls.leadingAnchor, constant: 12),
+            bottomBar.trailingAnchor.constraint(equalTo: controls.trailingAnchor, constant: -12),
+            bottomBar.bottomAnchor.constraint(equalTo: controls.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+            subtitleLabel.leadingAnchor.constraint(equalTo: controls.leadingAnchor, constant: 24),
+            subtitleLabel.trailingAnchor.constraint(equalTo: controls.trailingAnchor, constant: -24),
+            subtitleLabel.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -14),
+            indicator.centerXAnchor.constraint(equalTo: controls.centerXAnchor),
+            indicator.centerYAnchor.constraint(equalTo: controls.centerYAnchor),
+            indicator.widthAnchor.constraint(greaterThanOrEqualToConstant: 150),
+            indicator.heightAnchor.constraint(equalToConstant: 44),
+            spinner.centerXAnchor.constraint(equalTo: controls.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: controls.centerYAnchor)
+        ])
+    }
+    private func buildGestures() {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(singleTap))
+        tap.numberOfTapsRequired = 1
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(doubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        tap.require(toFail: doubleTap)
+        view.addGestureRecognizer(doubleTap)
+        view.addGestureRecognizer(tap)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(panGesture(_:)))
+        view.addGestureRecognizer(pan)
+    }
+    @objc private func singleTap() {
+        controlsVisible.toggle()
+        UIView.animate(withDuration: 0.25) { self.controls.alpha = self.controlsVisible ? 1 : 0 }
+        if controlsVisible { scheduleHide() }
+    }
+    @objc private func doubleTap(_ gesture: UITapGestureRecognizer) {
+        let x = gesture.location(in: view).x
+        if x < view.bounds.width / 2 { seek(by: -10); showIndicator("−10s") }
+        else { seek(by: 10); showIndicator("+10s") }
+    }
+    private var panStartValue: Float = 0
+    private var panIsBrightness = true
+    @objc private func panGesture(_ gesture: UIPanGestureRecognizer) {
+        let location = gesture.location(in: view)
+        switch gesture.state {
+        case .began:
+            panIsBrightness = location.x < view.bounds.width / 2
+            panStartValue = panIsBrightness
+                ? Float(UIScreen.main.brightness)
+                : (volumeSlider?.value ?? AVAudioSession.sharedInstance().outputVolume)
+        case .changed:
+            let translation = gesture.translation(in: view)
+            let delta = Float(-translation.y / max(view.bounds.height, 1)) * 1.2
+            let value = min(1, max(0, panStartValue + delta))
+            if panIsBrightness {
+                UIScreen.main.brightness = CGFloat(value)
+                showIndicator("☀ \(Int(value * 100))%")
+            } else {
+                volumeSlider?.value = value
+                volumeSlider?.sendActions(for: .valueChanged)
+                showIndicator("🔊 \(Int(value * 100))%")
+            }
+        default:
+            break
+        }
+    }
+    private func showIndicator(_ text: String) {
+        indicator.text = text
+        indicator.alpha = 1
+        UIView.animate(withDuration: 0.6, delay: 0.7, options: []) {
+            self.indicator.alpha = 0
+        }
+    }
+    private func scheduleHide() {
+        hideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.player.rate > 0 else { return }
+            self.controlsVisible = false
+            UIView.animate(withDuration: 0.25) { self.controls.alpha = 0 }
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
+    }
+    private func updatePlayIcon() {
+        let name = player.rate > 0 ? "pause.fill" : "play.fill"
+        playButton.setImage(UIImage(systemName: name,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 30)), for: .normal)
+    }
+    private func togglePlay() {
+        if player.rate > 0 { player.pause() }
+        else { player.rate = rates[rateIndex] }
+        updatePlayIcon()
+        scheduleHide()
+    }
+    private func seek(by delta: Double) {
+        let current = player.currentTime().seconds
+        guard current.isFinite else { return }
+        player.seek(to: CMTime(seconds: max(0, current + delta), preferredTimescale: 600))
+    }
+    @objc private func sliderChanged() {
+        isSeeking = true
+        let dur = player.currentItem?.duration.seconds ?? 0
+        if dur.isFinite, dur > 0 {
+            timeLabel.text = "\(fmt(Double(seekSlider.value) * dur)) / \(fmt(dur))"
+        }
+    }
+    @objc private func sliderEnded() {
+        let dur = player.currentItem?.duration.seconds ?? 0
+        if dur.isFinite, dur > 0 {
+            player.seek(to: CMTime(seconds: Double(seekSlider.value) * dur,
+                                   preferredTimescale: 600))
+        }
+        isSeeking = false
+        scheduleHide()
+    }
+    private func subtitleMenu() {
+        let store = SubtitleStore.shared
+        let sheet = UIAlertController(
+            title: "Subtitles",
+            message: store.cues.isEmpty
+                ? "No subtitles loaded. Pick a language on the title page first."
+                : "Size \(Int(store.fontSize)) · Delay \(String(format: "%.1f", store.delay))s",
+            preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Bigger text", style: .default) { [weak self] _ in
+            store.fontSize = min(30, store.fontSize + 2)
+            self?.subtitleLabel.font = .systemFont(ofSize: store.fontSize, weight: .semibold)
+        })
+        sheet.addAction(UIAlertAction(title: "Smaller text", style: .default) { [weak self] _ in
+            store.fontSize = max(12, store.fontSize - 2)
+            self?.subtitleLabel.font = .systemFont(ofSize: store.fontSize, weight: .semibold)
+        })
+        sheet.addAction(UIAlertAction(title: "Delay +0.5s", style: .default) { _ in
+            store.delay += 0.5
+        })
+        sheet.addAction(UIAlertAction(title: "Delay −0.5s", style: .default) { _ in
+            store.delay -= 0.5
+        })
+        sheet.addAction(UIAlertAction(title: "Reset delay", style: .default) { _ in
+            store.delay = 0
+        })
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = view
+        present(sheet, animated: true)
+    }
+    private func close() {
+        if pipController?.isPictureInPictureActive == true {
+            pipController?.stopPictureInPicture()
+        }
+        player.pause()
+        dismiss(animated: true)
+    }
+    func pictureInPictureControllerWillStartPictureInPicture(
+        _ controller: AVPictureInPictureController) {
+        controls.alpha = 0
+    }
+    func pictureInPictureControllerDidStopPictureInPicture(
+        _ controller: AVPictureInPictureController) {
+        controls.alpha = 1
+        controlsVisible = true
+    }
+}
+
+#if canImport(VLCKit)
+// MARK: - VLC player for MKV/AVI etc.
+
+final class VLCPlayerViewController: UIViewController {
+    private let url: URL
+    private let titleText: String
+    private let resumeKey: String
+    private var mediaPlayer: VLCMediaPlayer?
+    private var timer: Timer?
+    private let videoView = UIView()
+    private let playButton = UIButton(type: .system)
+    private let seekSlider = UISlider()
+    private let timeLabel = makeLabel("0:00 / 0:00", size: 12, weight: .semibold)
+    private let indicator = makeLabel("", size: 15, weight: .bold)
+    private var isSeeking = false
+    private var volumeSlider: UISlider?
+
+    init(url: URL, title: String, resumeKey: String) {
+        self.url = url; self.titleText = title; self.resumeKey = resumeKey
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .fullScreen
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var prefersStatusBarHidden: Bool { true }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        videoView.backgroundColor = .black
+        videoView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(videoView)
+        NSLayoutConstraint.activate([
+            videoView.topAnchor.constraint(equalTo: view.topAnchor),
+            videoView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            videoView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            videoView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        let player = VLCMediaPlayer()
+        player.drawable = videoView
+        player.media = VLCMedia(url: url)
+        mediaPlayer = player
+
+        let close = UIButton(type: .system)
+        close.setImage(UIImage(systemName: "xmark",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 22)), for: .normal)
+        close.tintColor = .white
+        close.addAction(UIAction { [weak self] _ in
+            self?.mediaPlayer?.stop()
+            self?.timer?.invalidate()
+            self?.dismiss(animated: true)
+        }, for: .touchUpInside)
+        let titleLabel = makeLabel(titleText, size: 16, weight: .bold)
+        titleLabel.numberOfLines = 1
+        let top = UIStackView(arrangedSubviews: [close, titleLabel, UIView()])
+        top.axis = .horizontal; top.spacing = 10; top.alignment = .center
+
+        playButton.setImage(UIImage(systemName: "pause.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 30)), for: .normal)
+        playButton.tintColor = .white
+        playButton.addAction(UIAction { [weak self] _ in
+            guard let self = self, let p = self.mediaPlayer else { return }
+            if p.isPlaying { p.pause() } else { p.play() }
+            self.updateIcon()
+        }, for: .touchUpInside)
+        seekSlider.minimumValue = 0; seekSlider.maximumValue = 1
+        seekSlider.minimumTrackTintColor = Theme.accent
+        seekSlider.addTarget(self, action: #selector(sliderChanged), for: .valueChanged)
+        seekSlider.addTarget(self, action: #selector(sliderEnded),
+                             for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        let bottom = UIStackView(arrangedSubviews: [playButton, seekSlider, timeLabel])
+        bottom.axis = .horizontal; bottom.spacing = 10; bottom.alignment = .center
+        indicator.textAlignment = .center
+        indicator.backgroundColor = UIColor.black.withAlphaComponent(0.6)
+        indicator.layer.cornerRadius = 10; indicator.clipsToBounds = true
+        indicator.alpha = 0
+        let volumeView = MPVolumeView(frame: CGRect(x: -100, y: -100, width: 10, height: 10))
+        volumeView.alpha = 0.01
+        view.addSubview(volumeView)
+        DispatchQueue.main.async { [weak self] in
+            self?.volumeSlider = volumeView.subviews.compactMap { $0 as? UISlider }.first
+        }
+        [top, bottom, indicator].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0)
+        }
+        NSLayoutConstraint.activate([
+            top.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
+            top.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            top.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            bottom.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            bottom.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            bottom.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+            indicator.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            indicator.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            indicator.widthAnchor.constraint(greaterThanOrEqualToConstant: 150),
+            indicator.heightAnchor.constraint(equalToConstant: 44)
+        ])
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(panGesture(_:)))
+        view.addGestureRecognizer(pan)
+        player.play()
+        if let pos = ProgressStore.shared.position(for: resumeKey), pos > 10 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                self?.mediaPlayer?.time = VLCTime(int: Int32(pos * 1000))
+            }
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self = self, let p = self.mediaPlayer else { return }
+            let seconds = Double(p.time.intValue) / 1000.0
+            let dur = Double(p.media?.length.intValue ?? 0) / 1000.0
+            if dur > 0 {
+                if !self.isSeeking { self.seekSlider.value = p.position }
+                self.timeLabel.text = "\(self.fmt(seconds)) / \(self.fmt(dur))"
+                ProgressStore.shared.save(key: self.resumeKey, title: self.titleText,
+                                          seconds: seconds, duration: dur)
+            }
+            self.updateIcon()
+        }
+    }
+    private func fmt(_ s: Double) -> String {
+        let total = max(0, Int(s))
+        if total >= 3600 {
+            return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+        }
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+    private func updateIcon() {
+        let name = (mediaPlayer?.isPlaying == true) ? "pause.fill" : "play.fill"
+        playButton.setImage(UIImage(systemName: name,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 30)), for: .normal)
+    }
+    @objc private func sliderChanged() { isSeeking = true }
+    @objc private func sliderEnded() {
+        mediaPlayer?.position = seekSlider.value
+        isSeeking = false
+    }
+    private var panStartValue: Float = 0
+    private var panIsBrightness = true
+    @objc private func panGesture(_ gesture: UIPanGestureRecognizer) {
+        let location = gesture.location(in: view)
+        switch gesture.state {
+        case .began:
+            panIsBrightness = location.x < view.bounds.width / 2
+            panStartValue = panIsBrightness
+                ? Float(UIScreen.main.brightness)
+                : (volumeSlider?.value ?? AVAudioSession.sharedInstance().outputVolume)
+        case .changed:
+            let translation = gesture.translation(in: view)
+            let delta = Float(-translation.y / max(view.bounds.height, 1)) * 1.2
+            let value = min(1, max(0, panStartValue + delta))
+            if panIsBrightness {
+                UIScreen.main.brightness = CGFloat(value)
+                showIndicator("☀ \(Int(value * 100))%")
+            } else {
+                volumeSlider?.value = value
+                volumeSlider?.sendActions(for: .valueChanged)
+                showIndicator("🔊 \(Int(value * 100))%")
+            }
+        default: break
+        }
+    }
+    private func showIndicator(_ text: String) {
+        indicator.text = text
+        indicator.alpha = 1
+        UIView.animate(withDuration: 0.6, delay: 0.7, options: []) {
+            self.indicator.alpha = 0
+        }
+    }
+}
+#endif
+
+// MARK: - EPG (XMLTV)
+
+struct EPGProgramme: Codable {
+    let channel: String
+    let start: Date
+    let stop: Date
+    let title: String
+}
+
+final class EPGStore {
+    static let shared = EPGStore()
+    private var cache: [String: [EPGProgramme]] = [:]
+    private func fileURL(_ playlistID: String) -> URL {
+        FileStore.folder("EPG").appendingPathComponent("\(playlistID).json")
+    }
+    func programmes(playlistID: String) -> [EPGProgramme] {
+        if let cached = cache[playlistID] { return cached }
+        guard let data = try? Data(contentsOf: fileURL(playlistID)),
+              let v = try? JSONDecoder().decode([EPGProgramme].self, from: data) else { return [] }
+        cache[playlistID] = v
+        return v
+    }
+    func fetch(playlist: Playlist, completion: @escaping (Bool) -> Void) {
+        guard let urlString = playlist.epgURL, let url = URL(string: urlString) else {
+            completion(false); return
+        }
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            guard let data = data, data.count <= 30_000_000 else {
+                DispatchQueue.main.async { completion(false) }; return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let parser = XMLTVParser()
+                let programmes = parser.parse(data)
+                if let encoded = try? JSONEncoder().encode(programmes) {
+                    try? encoded.write(to: self?.fileURL(playlist.id) ?? URL(fileURLWithPath: "/dev/null"),
+                                       options: .atomic)
+                }
+                DispatchQueue.main.async {
+                    self?.cache[playlist.id] = programmes
+                    completion(!programmes.isEmpty)
+                }
+            }
+        }.resume()
+    }
+    private func normalized(_ s: String) -> String {
+        s.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+    func nowNext(playlistID: String, channel: Channel) -> (now: EPGProgramme?, next: EPGProgramme?) {
+        let all = programmes(playlistID: playlistID)
+        guard !all.isEmpty else { return (nil, nil) }
+        let ids = [channel.tvgId, channel.name].compactMap { $0 }.map { normalized($0) }
+        let mine = all.filter { ids.contains(normalized($0.channel)) }
+            .sorted { $0.start < $1.start }
+        let now = Date()
+        let current = mine.first { $0.start <= now && $0.stop > now }
+        let next = mine.first { $0.start > now }
+        return (current, next)
+    }
+}
+
+final class XMLTVParser: NSObject, XMLParserDelegate {
+    private var programmes: [EPGProgramme] = []
+    private var currentChannel = ""
+    private var currentStart: Date?
+    private var currentStop: Date?
+    private var currentTitle = ""
+    private var inTitle = false
+    private var textBuffer = ""
+    private let formatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMddHHmmss Z"
+        return f
+    }()
+    private let formatterNoTZ: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMddHHmmss"
+        return f
+    }()
+    func parse(_ data: Data) -> [EPGProgramme] {
+        let parser = XMLParser(data: data)
+        parser.delegate = self
+        parser.parse()
+        // Keep only programmes around now (±12h / +48h) to bound size.
+        let from = Date().addingTimeInterval(-12 * 3600)
+        let to = Date().addingTimeInterval(48 * 3600)
+        return Array(programmes.filter { $0.stop > from && $0.start < to }.prefix(60000))
+    }
+    private func date(_ s: String?) -> Date? {
+        guard let s = s else { return nil }
+        return formatter.date(from: s) ?? formatterNoTZ.date(from: s)
+    }
+    func parser(_ parser: XMLParser, didStartElement elementName: String,
+                namespaceURI: String?, qualifiedName qName: String?,
+                attributes attributeDict: [String: String]) {
+        if elementName == "programme" {
+            currentChannel = attributeDict["channel"] ?? ""
+            currentStart = date(attributeDict["start"])
+            currentStop = date(attributeDict["stop"])
+            currentTitle = ""
+        } else if elementName == "title" {
+            inTitle = true; textBuffer = ""
+        }
+    }
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        if inTitle { textBuffer += string }
+    }
+    func parser(_ parser: XMLParser, didEndElement elementName: String,
+                namespaceURI: String?, qualifiedName qName: String?) {
+        if elementName == "title" {
+            inTitle = false
+            if currentTitle.isEmpty {
+                currentTitle = textBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        } else if elementName == "programme",
+                  let start = currentStart, let stop = currentStop,
+                  !currentChannel.isEmpty, !currentTitle.isEmpty {
+            programmes.append(EPGProgramme(channel: currentChannel, start: start,
+                                           stop: stop, title: currentTitle))
+        }
+    }
+}
+
+final class GuideViewController: UITableViewController {
+    private var playlist: Playlist
+    init(playlist: Playlist) {
+        self.playlist = playlist
+        super.init(style: .plain)
+        title = "Guide"
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.background
+        tableView.backgroundColor = Theme.background
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            image: UIImage(systemName: "arrow.clockwise"), style: .plain,
+            target: self, action: #selector(refreshEPG))
+        if EPGStore.shared.programmes(playlistID: playlist.id).isEmpty {
+            refreshEPG()
+        }
+    }
+    @objc private func refreshEPG() {
+        if playlist.epgURL == nil {
+            let alert = UIAlertController(title: "EPG Guide URL",
+                message: "Paste the XMLTV guide URL for this playlist.", preferredStyle: .alert)
+            alert.addTextField {
+                $0.placeholder = "https://…/guide.xml"
+                $0.keyboardType = .URL; $0.autocapitalizationType = .none
+            }
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            alert.addAction(UIAlertAction(title: "Save & Load", style: .default) { [weak self] _ in
+                guard let self = self,
+                      let text = alert.textFields?.first?.text?
+                        .trimmingCharacters(in: .whitespaces), !text.isEmpty else { return }
+                self.playlist.epgURL = text
+                PlaylistStore.shared.add(self.playlist)
+                self.loadEPG()
+            })
+            present(alert, animated: true)
+        } else {
+            loadEPG()
+        }
+    }
+    private func loadEPG() {
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.center = view.center; spinner.startAnimating(); view.addSubview(spinner)
+        EPGStore.shared.fetch(playlist: playlist) { [weak self] ok in
+            spinner.removeFromSuperview()
+            self?.tableView.reloadData()
+            if !ok {
+                let a = UIAlertController(title: "EPG",
+                    message: "Could not load guide data. Check the XMLTV URL.",
+                    preferredStyle: .alert)
+                a.addAction(UIAlertAction(title: "OK", style: .default))
+                self?.present(a, animated: true)
+            }
+        }
+    }
+    override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int {
+        max(playlist.channels.count, 1)
+    }
+    override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        let cell = t.dequeueReusableCell(withIdentifier: "cell")
+            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "cell")
+        cell.backgroundColor = Theme.background
+        cell.textLabel?.textColor = .white
+        cell.detailTextLabel?.textColor = Theme.secondary
+        cell.detailTextLabel?.numberOfLines = 2
+        guard ip.row < playlist.channels.count else {
+            cell.textLabel?.text = "No channels"
+            cell.detailTextLabel?.text = nil
+            return cell
+        }
+        let ch = playlist.channels[ip.row]
+        cell.textLabel?.text = ch.name
+        let guide = EPGStore.shared.nowNext(playlistID: playlist.id, channel: ch)
+        let timeFmt = DateFormatter()
+        timeFmt.timeStyle = .short
+        var lines = [String]()
+        if let now = guide.now {
+            lines.append("Now \(timeFmt.string(from: now.start)): \(now.title)")
+        }
+        if let next = guide.next {
+            lines.append("Next \(timeFmt.string(from: next.start)): \(next.title)")
+        }
+        cell.detailTextLabel?.text = lines.isEmpty ? "No guide data" : lines.joined(separator: "\n")
+        return cell
+    }
+    override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
+        guard ip.row < playlist.channels.count,
+              let url = URL(string: playlist.channels[ip.row].url) else { return }
+        PlayerPresenter.play(url: url, title: playlist.channels[ip.row].name,
+                             from: self, resumeKey: "live:\(playlist.channels[ip.row].url)")
+    }
+}
