@@ -13,7 +13,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         window.tintColor = Theme.accent
         let tabs = UITabBarController()
         tabs.tabBar.tintColor = Theme.accent
+        tabs.tabBar.unselectedItemTintColor = UIColor.white.withAlphaComponent(0.55)
         tabs.tabBar.isTranslucent = true
+        let tabAppearance = UITabBarAppearance()
+        tabAppearance.configureWithDefaultBackground()
+        tabAppearance.backgroundColor = Theme.background.withAlphaComponent(0.88)
+        tabAppearance.backgroundEffect = UIBlurEffect(style: .dark)
+        tabs.tabBar.standardAppearance = tabAppearance
+        if #available(iOS 15.0, *) { tabs.tabBar.scrollEdgeAppearance = tabAppearance }
         window.rootViewController = tabs
         window.makeKeyAndVisible()
         self.window = window
@@ -537,6 +544,8 @@ final class PosterCell: UICollectionViewCell {
     private let title = makeLabel("", size: 13, weight: .semibold)
     private let meta = makeLabel("", size: 11, color: Theme.secondary)
     private let badge = makeLabel("", size: 10, weight: .bold)
+    private let rankLabel = makeLabel("", size: 44, weight: .heavy)
+    private let progressBar = UIProgressView(progressViewStyle: .default)
     override init(frame: CGRect) {
         super.init(frame: frame)
         poster.contentMode = .scaleAspectFill
@@ -552,7 +561,16 @@ final class PosterCell: UICollectionViewCell {
         badge.layer.cornerRadius = 5; badge.clipsToBounds = true
         badge.textAlignment = .center
         title.numberOfLines = 2
-        [poster, title, meta, badge].forEach {
+        rankLabel.textColor = .white
+        rankLabel.layer.shadowColor = UIColor.black.cgColor
+        rankLabel.layer.shadowOpacity = 0.9
+        rankLabel.layer.shadowRadius = 4
+        rankLabel.layer.shadowOffset = CGSize(width: 0, height: 2)
+        rankLabel.isHidden = true
+        progressBar.progressTintColor = Theme.accent
+        progressBar.trackTintColor = UIColor.white.withAlphaComponent(0.3)
+        progressBar.isHidden = true
+        [poster, title, meta, badge, rankLabel, progressBar].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false; contentView.addSubview($0)
         }
         NSLayoutConstraint.activate([
@@ -567,13 +585,24 @@ final class PosterCell: UICollectionViewCell {
             title.topAnchor.constraint(equalTo: poster.bottomAnchor, constant: 6),
             title.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             title.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            rankLabel.leadingAnchor.constraint(equalTo: poster.leadingAnchor, constant: 4),
+            rankLabel.bottomAnchor.constraint(equalTo: poster.bottomAnchor, constant: -2),
+            progressBar.leadingAnchor.constraint(equalTo: poster.leadingAnchor, constant: 6),
+            progressBar.trailingAnchor.constraint(equalTo: poster.trailingAnchor, constant: -6),
+            progressBar.bottomAnchor.constraint(equalTo: poster.bottomAnchor, constant: -6),
+            progressBar.heightAnchor.constraint(equalToConstant: 4),
             meta.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2),
             meta.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             meta.trailingAnchor.constraint(equalTo: contentView.trailingAnchor)
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
-    func configure(_ item: MediaItem) {
+    func configure(_ item: MediaItem, rank: Int? = nil, progress: Double? = nil) {
+        if let rank = rank { rankLabel.text = "\(rank)"; rankLabel.isHidden = false }
+        else { rankLabel.isHidden = true }
+        if let progress = progress, progress > 0 {
+            progressBar.progress = Float(min(1, progress)); progressBar.isHidden = false
+        } else { progressBar.isHidden = true }
         ImageLoader.shared.load(item.poster, into: poster)
         title.text = item.name
         var parts = [String]()
@@ -591,7 +620,7 @@ final class HomeCategoryCell: UITableViewCell {
     var onChoose: ((String) -> Void)?
     private let scroll = UIScrollView()
     private let stack = UIStackView()
-    private let categories = ["Movies", "TV", "Anime", "Categories"]
+    private let categories = ["Movies", "TV", "Live TV", "Anime", "Categories"]
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         backgroundColor = .clear
@@ -632,6 +661,46 @@ final class HomeCategoryCell: UITableViewCell {
     required init?(coder: NSCoder) { fatalError() }
 }
 
+final class PosterGridViewController: UIViewController,
+    UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+    private let items: [MediaItem]
+    private var collection: UICollectionView!
+    init(title: String, items: [MediaItem]) {
+        self.items = items
+        super.init(nibName: nil, bundle: nil)
+        self.title = title
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.background
+        let layout = UICollectionViewFlowLayout()
+        layout.minimumLineSpacing = 16
+        layout.minimumInteritemSpacing = 12
+        layout.sectionInset = UIEdgeInsets(top: 16, left: 16, right: 16, bottom: 16)
+        collection = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
+        collection.backgroundColor = .clear
+        collection.dataSource = self; collection.delegate = self
+        collection.register(PosterCell.self, forCellWithReuseIdentifier: PosterCell.reuse)
+        collection.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(collection)
+    }
+    func collectionView(_ cv: UICollectionView, numberOfItemsInSection s: Int) -> Int { items.count }
+    func collectionView(_ cv: UICollectionView, cellForItemAt ip: IndexPath) -> UICollectionViewCell {
+        let cell = cv.dequeueReusableCell(withReuseIdentifier: PosterCell.reuse, for: ip) as! PosterCell
+        cell.configure(items[ip.item]); return cell
+    }
+    func collectionView(_ cv: UICollectionView, didSelectItemAt ip: IndexPath) {
+        navigationController?.pushViewController(
+            DetailViewController(item: items[ip.item]), animated: true)
+    }
+    func collectionView(_ cv: UICollectionView, layout l: UICollectionViewLayout,
+                        sizeForItemAt ip: IndexPath) -> CGSize {
+        let w = (cv.bounds.width - 56) / 3
+        return CGSize(width: w, height: w * 1.5 + 54)
+    }
+}
+
 // MARK: - Home
 
 struct HomeRow { let title: String; let items: [MediaItem] }
@@ -640,7 +709,11 @@ final class CarouselCell: UITableViewCell, UICollectionViewDataSource, UICollect
     static let reuse = "CarouselCell"
     var items: [MediaItem] = []
     var onSelect: ((MediaItem) -> Void)?
+    var onSeeAll: (() -> Void)?
+    private var numbered = false
+    private var progressByName: [String: Double] = [:]
     private let heading = makeLabel("", size: 20, weight: .bold)
+    private let seeAllButton = UIButton(type: .system)
     private lazy var collection: UICollectionView = {
         let layout = UICollectionViewFlowLayout()
         layout.scrollDirection = .horizontal
@@ -657,13 +730,20 @@ final class CarouselCell: UITableViewCell, UICollectionViewDataSource, UICollect
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         backgroundColor = .clear; selectionStyle = .none
-        [heading, collection].forEach {
+        seeAllButton.setTitle("See all ›", for: .normal)
+        seeAllButton.setTitleColor(Theme.accent, for: .normal)
+        seeAllButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        seeAllButton.addAction(UIAction { [weak self] _ in self?.onSeeAll?() },
+                               for: .touchUpInside)
+        [heading, seeAllButton, collection].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false; contentView.addSubview($0)
         }
         NSLayoutConstraint.activate([
             heading.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 14),
             heading.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            heading.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            heading.trailingAnchor.constraint(lessThanOrEqualTo: seeAllButton.leadingAnchor, constant: -8),
+            seeAllButton.centerYAnchor.constraint(equalTo: heading.centerYAnchor),
+            seeAllButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
             collection.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 10),
             collection.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             collection.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
@@ -672,14 +752,20 @@ final class CarouselCell: UITableViewCell, UICollectionViewDataSource, UICollect
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
-    func configure(_ row: HomeRow) {
-        heading.text = row.title + "  ›"
+    func configure(_ row: HomeRow, numbered: Bool = false,
+                   progressByName: [String: Double] = [:]) {
+        heading.text = row.title
+        self.numbered = numbered
+        self.progressByName = progressByName
         items = row.items; collection.reloadData(); collection.contentOffset = .zero
     }
     func collectionView(_ cv: UICollectionView, numberOfItemsInSection s: Int) -> Int { items.count }
     func collectionView(_ cv: UICollectionView, cellForItemAt ip: IndexPath) -> UICollectionViewCell {
         let cell = cv.dequeueReusableCell(withReuseIdentifier: PosterCell.reuse, for: ip) as! PosterCell
-        cell.configure(items[ip.item]); return cell
+        let item = items[ip.item]
+        cell.configure(item, rank: numbered ? ip.item + 1 : nil,
+                       progress: progressByName[item.name])
+        return cell
     }
     func collectionView(_ cv: UICollectionView, didSelectItemAt ip: IndexPath) { onSelect?(items[ip.item]) }
 }
@@ -802,11 +888,19 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         tabBarController?.selectedIndex = 1
     }
     private func rebuildLocalRows() {
-        rows.removeAll { $0.title == "Favorites" || $0.title == "Continue Exploring" }
+        rows.removeAll { ["Favorites", "Continue Exploring", "Continue Watching", "My List"].contains($0.title) }
         let favs = LibraryStore.shared.favorites
         let hist = LibraryStore.shared.history
         var insertAt = 0
-        if !favs.isEmpty { rows.insert(HomeRow(title: "Favorites", items: favs), at: insertAt); insertAt += 1 }
+        let progressNames = Set(ProgressStore.shared.entries.map { $0.title })
+        let watching = hist.filter { item in
+            progressNames.contains { $0 == item.name || $0.contains(item.name) }
+        }
+        if !watching.isEmpty {
+            rows.insert(HomeRow(title: "Continue Watching", items: watching), at: insertAt)
+            insertAt += 1
+        }
+        if !favs.isEmpty { rows.insert(HomeRow(title: "My List", items: favs), at: insertAt); insertAt += 1 }
         if !hist.isEmpty { rows.insert(HomeRow(title: "Continue Exploring", items: hist), at: insertAt) }
         table.reloadData()
     }
@@ -901,6 +995,11 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
             sheet.popoverPresentationController?.sourceView = view
             sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.safeAreaInsets.top + 70, width: 1, height: 1)
             present(sheet, animated: true)
+        } else if choice == "Live TV" {
+            if let tabs = tabBarController {
+                for (i, vc) in (tabs.viewControllers ?? []).enumerated()
+                where vc.tabBarItem.title == "Live TV" { tabs.selectedIndex = i }
+            }
         } else if choice == "Movies" {
             loadCatalogType("movie", title: "Popular Movies")
         } else if choice == "TV" {
@@ -967,8 +1066,21 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         }
         let row = rows[ip.row - categoryRow - 1]
         let cell = t.dequeueReusableCell(withIdentifier: CarouselCell.reuse, for: ip) as! CarouselCell
-        cell.configure(row)
+        var progress: [String: Double] = [:]
+        if row.title == "Continue Watching" {
+            for entry in ProgressStore.shared.entries where entry.duration > 0 {
+                for item in row.items where entry.title == item.name || entry.title.contains(item.name) {
+                    progress[item.name] = entry.seconds / entry.duration
+                }
+            }
+        }
+        cell.configure(row, numbered: row.title == "Popular Movies",
+                       progressByName: progress)
         cell.onSelect = { [weak self] in self?.open($0) }
+        cell.onSeeAll = { [weak self] in
+            self?.navigationController?.pushViewController(
+                PosterGridViewController(title: row.title, items: row.items), animated: true)
+        }
         return cell
     }
     func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {}
