@@ -16,10 +16,11 @@ app in `../CineFinder/` is untouched.
   catalogues, genre/search/skip extras, meta with seasons/episodes.
 - **Providers:** user-added Stremio add-on manifest URLs; one-tap official
   WatchHub + OpenSubtitles v3. No stream sources ship with the app.
-  Direct URL streams play/download in-app. Hash-only streams
-  (`infoHash`/`fileIdx` preserved in the model) are listed marked
-  unsupported/external — a torrent engine can be wired in later without
-  refactoring the model or UI.
+  Direct URL streams play/download in-app. Hash-based torrent streams can
+  be resolved through connected Real-Debrid, TorBox or AllDebrid accounts.
+  Debrid API tokens are encrypted with Android Keystore; torrent trackers
+  supplied by add-ons are carried into magnet links. Video file selection
+  uses the provider file index when available, otherwise the largest video file.
 - **Player:** media_kit (libmpv, MKV), landscape fullscreen, tap controls,
   seek, ±10s, speed, aspect modes (Fit/Fill/Stretch/16:9/4:3, persisted),
   brightness/volume vertical swipes, external .srt/.vtt subtitles with
