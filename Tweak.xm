@@ -13,7 +13,7 @@ static void MPLDumpMethods(Class cls, BOOL classMethods) {
         SEL selector = method_getName(methods[i]);
         const char *types = method_getTypeEncoding(methods[i]);
         NSLog(@"[MessagesPls][probe] %@ %@ %s encoding=%s",
-              classMethods ? @"+" : "-", NSStringFromClass(cls),
+              classMethods ? @"+" : @"-", NSStringFromClass(cls),
               sel_getName(selector), types ?: "(null)");
     }
     free(methods);
