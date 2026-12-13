@@ -8,7 +8,6 @@ TWEAK_NAME := MessagesPls
 MessagesPls_FILES := Tweak.xm FilesPicker.xm
 MessagesPls_CFLAGS := -fobjc-arc -Wall
 MessagesPls_FRAMEWORKS := UIKit UniformTypeIdentifiers
-MessagesPls_PRIVATE_FRAMEWORKS := ChatKit
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
