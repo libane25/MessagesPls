@@ -8,6 +8,7 @@
 #import "FilesPicker.h"
 
 static const void *MPLFilesButtonKey = &MPLFilesButtonKey;
+static __weak UIViewController *MPLActiveComposeController = nil;
 
 static void MPLLog(NSString *format, ...) {
     va_list args; va_start(args, format);
@@ -23,7 +24,8 @@ static void MPLLog(NSString *format, ...) {
 
 static UIViewController *MPLFindComposeController(UIViewController *vc) {
     if (!vc) return nil;
-    if ([NSStringFromClass(object_getClass(vc)) isEqualToString:@"CKSMSComposeController"]) return vc;
+    Class composeClass = NSClassFromString(@"CKSMSComposeController");
+    if (composeClass && [vc isKindOfClass:composeClass]) return vc;
     UIViewController *found=MPLFindComposeController(vc.presentedViewController);
     if(found) return found;
     for(UIViewController *child in vc.childViewControllers){ found=MPLFindComposeController(child); if(found) return found; }
@@ -31,6 +33,7 @@ static UIViewController *MPLFindComposeController(UIViewController *vc) {
 }
 
 static UIViewController *MPLCurrentComposeController(void) {
+    if (MPLActiveComposeController) return MPLActiveComposeController;
     for(UIWindow *window in UIApplication.sharedApplication.windows){
         if(window.isKeyWindow){
             UIViewController *found=MPLFindComposeController(window.rootViewController);
@@ -42,9 +45,12 @@ static UIViewController *MPLCurrentComposeController(void) {
 
 static void MPLInsertFiles(NSArray<NSURL *> *urls) {
     UIViewController *compose=MPLCurrentComposeController();
-    if(!compose){ MPLLog(@"[MessagesPls] ERROR: CKSMSComposeController not found"); return; }
+    MPLLog(@"[MessagesPls] insert request count=%lu compose=%@ class=%@",(unsigned long)urls.count,compose,compose ? NSStringFromClass(object_getClass(compose)) : @"nil");
+    if(!compose){ MPLLog(@"[MessagesPls] ERROR: CKSMSComposeController not found in active controller or window hierarchy"); return; }
     SEL selector=NSSelectorFromString(@"insertAttachmentWithURL:andDescription:");
-    if(![compose respondsToSelector:selector]){ MPLLog(@"[MessagesPls] ERROR: attachment selector unavailable"); return; }
+    Method method=class_getInstanceMethod(object_getClass(compose),selector);
+    if(![compose respondsToSelector:selector]){ MPLLog(@"[MessagesPls] ERROR: attachment selector unavailable on %@",NSStringFromClass(object_getClass(compose))); return; }
+    if(method) MPLLog(@"[MessagesPls] attachment method encoding=%s",method_getTypeEncoding(method));
     for(NSURL *url in urls){
         BOOL scoped=[url startAccessingSecurityScopedResource];
         NSError *copyError=nil;
@@ -56,8 +62,9 @@ static void MPLInsertFiles(NSArray<NSURL *> *urls) {
         if(scoped) [url stopAccessingSecurityScopedResource];
         if(!copied){ MPLLog(@"[MessagesPls] copy failed %@: %@",url,copyError); continue; }
         NSURL *localURL=[NSURL fileURLWithPath:destination];
-        BOOL inserted=((BOOL(*)(id,SEL,id,id))[compose methodForSelector:selector])(compose,selector,localURL,url.lastPathComponent);
-        MPLLog(@"[MessagesPls] insert %@ result=%d",url.lastPathComponent,inserted);
+        BOOL inserted=((BOOL(*)(id,SEL,NSURL *,NSString *))[compose methodForSelector:selector])(compose,selector,localURL,url.lastPathComponent);
+        MPLLog(@"[MessagesPls] insertAttachmentWithURL %@ returned=%d",url.lastPathComponent,inserted);
+        if (!inserted) MPLLog(@"[MessagesPls] Messages rejected attachment %@; checking insertData fallback is not attempted",url.lastPathComponent);
     }
 }
 
@@ -109,6 +116,14 @@ static void MPLAddFilesButtonToMenuObject(id menuObject) {
     button.frame=CGRectMake(inset,MAX(0,menuView.bounds.size.height-h-inset),menuView.bounds.size.width-inset*2,h);
     button.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleTopMargin;
 }
+
+%hook CKSMSComposeController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    MPLActiveComposeController = (UIViewController *)self;
+    MPLLog(@"[MessagesPls] active compose controller captured %@ view=%@",NSStringFromClass(object_getClass(self)),((UIViewController *)self).view);
+}
+%end
 
 %hook CKChatInputController
 - (void)sendMenuDidAppear:(id)menuController presentationStyle:(NSInteger)style {
