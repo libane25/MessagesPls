@@ -452,7 +452,8 @@ final class CinePlayerViewController: UIViewController,
     private var controlsVisible = true
     private var hideWork: DispatchWorkItem?
     private var isSeeking = false
-    private var aspectFill = false
+    private enum AspectMode: String, CaseIterable { case fit = "Fit", fill = "Fill", stretch = "Stretch", original = "Original" }
+    private var aspectMode: AspectMode = .fit
     private var rates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
     private var rateIndex = 2
 
@@ -583,12 +584,8 @@ final class CinePlayerViewController: UIViewController,
             }
         }, for: .touchUpInside)
         let aspect = iconButton("rectangle.inset.filled", size: 17)
-        aspect.addAction(UIAction { [weak self] _ in
-            guard let self = self else { return }
-            self.aspectFill.toggle()
-            self.playerLayer.videoGravity = self.aspectFill ? .resizeAspectFill : .resizeAspect
-            self.showIndicator(self.aspectFill ? "Fill screen" : "Fit screen")
-        }, for: .touchUpInside)
+        aspect.accessibilityLabel = "Aspect ratio"
+        aspect.addAction(UIAction { [weak self] _ in self?.aspectMenu(source: aspect) }, for: .touchUpInside)
         let speed = UIButton(type: .system)
         speed.setTitle("1×", for: .normal)
         speed.setTitleColor(.white, for: .normal)
@@ -708,14 +705,33 @@ final class CinePlayerViewController: UIViewController,
         ])
     }
 
+    private func applyAspect(_ mode: AspectMode) {
+        aspectMode = mode
+        switch mode {
+        case .fit, .original: playerLayer.videoGravity = .resizeAspect
+        case .fill: playerLayer.videoGravity = .resizeAspectFill
+        case .stretch: playerLayer.videoGravity = .resize
+        }
+        showIndicator("Aspect: \(mode.rawValue)")
+    }
+    private func aspectMenu(source: UIView?) {
+        let sheet = UIAlertController(title: "Aspect ratio", message: "Choose how the video fits your screen.", preferredStyle: .actionSheet)
+        for mode in AspectMode.allCases {
+            let title = mode == aspectMode ? "✓ \(mode.rawValue)" : mode.rawValue
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.applyAspect(mode)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = source ?? view
+        sheet.popoverPresentationController?.sourceRect = source?.bounds ?? view.bounds
+        present(sheet, animated: true)
+    }
     private func playerSettingsMenu() {
         let sheet = UIAlertController(title: "Player settings", message: "Swipe vertically on the left side to adjust brightness, or on the right side to adjust volume.", preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: "Subtitles", style: .default) { [weak self] _ in self?.subtitleMenu() })
-        sheet.addAction(UIAlertAction(title: "Fit / Fill screen", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            self.aspectFill.toggle()
-            self.playerLayer.videoGravity = self.aspectFill ? .resizeAspectFill : .resizeAspect
-            self.showIndicator(self.aspectFill ? "Fill screen" : "Fit screen")
+        sheet.addAction(UIAlertAction(title: "Aspect ratio", style: .default) { [weak self] _ in
+            self?.aspectMenu(source: self?.view)
         })
         sheet.addAction(UIAlertAction(title: "Playback speed", style: .default) { [weak self] _ in
             guard let self = self else { return }
