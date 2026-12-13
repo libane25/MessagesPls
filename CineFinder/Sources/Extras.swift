@@ -1,5 +1,6 @@
 import UIKit
 import AVKit
+import MediaPlayer
 import UniformTypeIdentifiers
 
 // MARK: - Playback progress / resume
