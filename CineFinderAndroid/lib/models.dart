@@ -240,7 +240,7 @@ class StreamItem {
     final meta = <String>[];
     if (sizeText != null) meta.add('💾 $sizeText');
     if (seedersText != null) meta.add('👤 $seedersText');
-    if (isHashOnly) meta.add('Torrent stream — not supported in this build');
+    if (isHashOnly) meta.add('Torrent stream · Debrid playback');
     if (meta.isNotEmpty) parts.add(meta.join('   '));
     return parts.join('\n');
   }
