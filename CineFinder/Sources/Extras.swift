@@ -10,6 +10,7 @@ struct ProgressEntry: Codable {
     var seconds: Double
     var duration: Double
     var updated: Date
+    var posterURL: String?   // optional: old saved entries decode fine
 }
 
 final class ProgressStore {
@@ -27,14 +28,17 @@ final class ProgressStore {
             }
         }
     }
-    func save(key: String, title: String, seconds: Double, duration: Double) {
+    func save(key: String, title: String, seconds: Double, duration: Double,
+              posterURL: String? = nil) {
         guard seconds > 5, duration > 0, seconds < duration - 20 else {
             if duration > 0, seconds >= duration - 20 { remove(key: key) }
             return
         }
+        let oldPoster = entries.first { $0.key == key }?.posterURL
         var list = entries.filter { $0.key != key }
         list.insert(ProgressEntry(key: key, title: title, seconds: seconds,
-                                  duration: duration, updated: Date()), at: 0)
+                                  duration: duration, updated: Date(),
+                                  posterURL: posterURL ?? oldPoster), at: 0)
         entries = Array(list.prefix(50))
     }
     func position(for key: String) -> Double? { entries.first { $0.key == key }?.seconds }
@@ -109,17 +113,19 @@ func parseSRT(_ content: String) -> [SubtitleCue] {
 enum PlayerPresenter {
     static let vlcExtensions: Set<String> = ["mkv", "avi", "wmv", "flv", "ts", "m2ts", "webm"]
     static func play(url: URL, title: String, from presenter: UIViewController,
-                     resumeKey: String? = nil) {
+                     resumeKey: String? = nil, posterURL: String? = nil) {
         let key = resumeKey ?? url.absoluteString
         let ext = url.pathExtension.lowercased()
         #if canImport(VLCKit)
         if vlcExtensions.contains(ext) {
-            presenter.present(VLCPlayerViewController(url: url, title: title, resumeKey: key),
+            presenter.present(VLCPlayerViewController(url: url, title: title, resumeKey: key,
+                                                      posterURL: posterURL),
                               animated: true)
             return
         }
         #endif
-        presenter.present(CinePlayerViewController(url: url, title: title, resumeKey: key),
+        presenter.present(CinePlayerViewController(url: url, title: title, resumeKey: key,
+                                                   posterURL: posterURL),
                           animated: true)
     }
 }
@@ -1034,14 +1040,13 @@ final class LibraryCell: UITableViewCell {
 
 final class Library2ViewController: UITableViewController, UIDocumentPickerDelegate {
     private enum Section: Int, CaseIterable {
-        case continueWatching, favorites, history, local, downloads, servers
+        case continueWatching, favorites, history, local, servers
         var title: String {
             switch self {
             case .continueWatching: return "Continue Watching"
             case .favorites: return "Favorites"
             case .history: return "Watch History"
             case .local: return "Local Files"
-            case .downloads: return "Downloads"
             case .servers: return "My Servers & Trakt"
             }
         }
@@ -1062,15 +1067,6 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
         tableView.register(LibraryCell.self, forCellReuseIdentifier: LibraryCell.reuse)
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 92
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(reload), name: .cineDownloadsChanged, object: nil)
-    }
-    @objc private func reload() {
-        // Only the Downloads section changes on progress ticks; reloading
-        // everything caused stutter and poster/title resizing.
-        guard isViewLoaded, view.window != nil else { return }
-        tableView.reloadSections(
-            IndexSet(integer: Section.downloads.rawValue), with: .none)
     }
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated); tableView.reloadData()
@@ -1109,9 +1105,6 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
         case .favorites: return max(LibraryStore.shared.favorites.count, 1)
         case .history: return max(LibraryStore.shared.history.count, 1)
         case .local: return max(FileStore.files(in: "Local").count, 1)
-        case .downloads:
-            return max(FileStore.files(in: "Downloads").count
-                       + DownloadManager.shared.progress.count, 1)
         case .servers: return 3
         case .none: return 0
         }
@@ -1130,7 +1123,7 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
                 let pct = e.duration > 0 ? Int(e.seconds / e.duration * 100) : 0
                 cell.configure(title: e.title,
                                subtitle: "\(pct)% watched · \(Int(e.seconds / 60)) min in",
-                               poster: nil)
+                               poster: e.posterURL ?? PosterLookup.poster(forTitle: e.title))
                 cell.accessoryType = .disclosureIndicator
             }
         case .favorites, .history:
@@ -1149,11 +1142,10 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
                                poster: item.poster)
                 cell.accessoryType = .disclosureIndicator
             }
-        case .local, .downloads:
-            let folder = ip.section == Section.local.rawValue ? "Local" : "Downloads"
+        case .local:
+            let folder = "Local"
             let files = FileStore.files(in: folder)
-            let active = folder == "Downloads"
-                ? DownloadManager.shared.progress.sorted { $0.key < $1.key } : []
+            let active: [(key: String, value: Double)] = []
             if ip.row < active.count {
                 cell.configure(title: active[ip.row].key,
                                subtitle: DownloadManager.shared.progressText(active[ip.row].key),
@@ -1161,7 +1153,7 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
             } else if files.isEmpty && active.isEmpty {
                 empty(folder == "Local"
                       ? "Tap the folder icon to import video files (MP4/MOV/MKV and more)."
-                      : "Downloaded direct-link streams will appear here for offline play.")
+                      : "Downloaded files are in the Downloads tab.")
             } else if ip.row - active.count < files.count {
                 let file = files[ip.row - active.count]
                 cell.configure(title: file.lastPathComponent,
@@ -1186,7 +1178,8 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
             guard ip.row < list.count else { return }
             let e = list[ip.row]
             if let url = URL(string: e.key), url.scheme != nil {
-                PlayerPresenter.play(url: url, title: e.title, from: self, resumeKey: e.key)
+                PlayerPresenter.play(url: url, title: e.title, from: self, resumeKey: e.key,
+                                     posterURL: e.posterURL ?? PosterLookup.poster(forTitle: e.title))
             }
         case .favorites, .history:
             let list = ip.section == Section.favorites.rawValue
@@ -1194,10 +1187,10 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
             guard ip.row < list.count else { return }
             navigationController?.pushViewController(
                 DetailViewController(item: list[ip.row]), animated: true)
-        case .local, .downloads:
-            let folder = ip.section == Section.local.rawValue ? "Local" : "Downloads"
+        case .local:
+            let folder = "Local"
             let files = FileStore.files(in: folder)
-            let activeCount = folder == "Downloads" ? DownloadManager.shared.progress.count : 0
+            let activeCount = 0
             let idx = ip.row - activeCount
             guard idx >= 0, idx < files.count else { return }
             let file = files[idx]
@@ -1229,10 +1222,10 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
         case .continueWatching:
             let list = ProgressStore.shared.entries
             if ip.row < list.count { ProgressStore.shared.remove(key: list[ip.row].key) }
-        case .local, .downloads:
-            let folder = ip.section == Section.local.rawValue ? "Local" : "Downloads"
+        case .local:
+            let folder = "Local"
             let files = FileStore.files(in: folder)
-            let activeCount = folder == "Downloads" ? DownloadManager.shared.progress.count : 0
+            let activeCount = 0
             let idx = ip.row - activeCount
             if idx >= 0, idx < files.count {
                 try? FileManager.default.removeItem(at: files[idx])
@@ -1240,6 +1233,130 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
         default:
             return
         }
+        t.reloadData()
+    }
+}
+
+// MARK: - Poster lookup (match title/filename to known catalogue items)
+
+enum PosterLookup {
+    static func poster(forTitle title: String) -> String? {
+        let needle = normalize(title)
+        guard !needle.isEmpty else { return nil }
+        let items = LibraryStore.shared.favorites + LibraryStore.shared.history
+        if let hit = items.first(where: { normalize($0.name) == needle }) {
+            return hit.poster
+        }
+        return items.first(where: {
+            let n = normalize($0.name)
+            return !n.isEmpty && (needle.contains(n) || n.contains(needle))
+        })?.poster
+    }
+    static func poster(forFilename filename: String) -> String? {
+        poster(forTitle: (filename as NSString).deletingPathExtension)
+    }
+    private static func normalize(_ s: String) -> String {
+        s.lowercased()
+            .replacingOccurrences(of: "[._\\-]+", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "[^a-z0-9 ]", with: "", options: .regularExpression)
+            .split(separator: " ")
+            .filter { !["mkv","mp4","mov","2160p","1080p","720p","bluray","web","dl","x264","x265","hevc"].contains($0) }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+    }
+}
+
+// MARK: - Downloads tab
+
+final class DownloadsViewController: UITableViewController {
+    private enum Section: Int, CaseIterable {
+        case active, completed
+        var title: String { self == .active ? "Downloading" : "Downloaded" }
+    }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.background
+        tableView.backgroundColor = Theme.background
+        tableView.register(LibraryCell.self, forCellReuseIdentifier: LibraryCell.reuse)
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 92
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(reload), name: .cineDownloadsChanged, object: nil)
+    }
+    @objc private func reload() {
+        guard isViewLoaded, view.window != nil else { return }
+        tableView.reloadSections(IndexSet(integersIn: 0..<Section.allCases.count), with: .none)
+    }
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated); tableView.reloadData()
+    }
+    private var active: [(key: String, value: Double)] {
+        DownloadManager.shared.progress.sorted { $0.key < $1.key }
+    }
+    private var files: [URL] { FileStore.files(in: "Downloads") }
+    override func numberOfSections(in t: UITableView) -> Int { Section.allCases.count }
+    override func tableView(_ t: UITableView, titleForHeaderInSection s: Int) -> String? {
+        Section(rawValue: s)?.title
+    }
+    override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int {
+        switch Section(rawValue: s) {
+        case .active: return max(active.count, 1)
+        case .completed: return max(files.count, 1)
+        case .none: return 0
+        }
+    }
+    override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        let cell = t.dequeueReusableCell(withIdentifier: LibraryCell.reuse, for: ip) as! LibraryCell
+        switch Section(rawValue: ip.section) {
+        case .active:
+            if active.isEmpty {
+                cell.configure(title: "No active downloads.",
+                               subtitle: "Downloads keep running in the background.",
+                               poster: nil, titleColor: Theme.secondary)
+            } else {
+                let name = active[ip.row].key
+                cell.configure(title: name,
+                               subtitle: DownloadManager.shared.progressText(name),
+                               poster: PosterLookup.poster(forFilename: name))
+            }
+        case .completed:
+            if files.isEmpty {
+                cell.configure(title: "Nothing downloaded yet.",
+                               subtitle: "Use the download icon on a direct stream.",
+                               poster: nil, titleColor: Theme.secondary)
+            } else {
+                let file = files[ip.row]
+                cell.configure(title: file.lastPathComponent,
+                               subtitle: FileStore.sizeText(file),
+                               poster: PosterLookup.poster(forFilename: file.lastPathComponent))
+                cell.accessoryType = .disclosureIndicator
+            }
+        case .none:
+            break
+        }
+        return cell
+    }
+    override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
+        t.deselectRow(at: ip, animated: true)
+        guard Section(rawValue: ip.section) == .completed, ip.row < files.count else { return }
+        let file = files[ip.row]
+        if FileStore.playableExtensions.contains(file.pathExtension.lowercased()) {
+            PlayerPresenter.play(url: file, title: file.lastPathComponent, from: self,
+                                 posterURL: PosterLookup.poster(forFilename: file.lastPathComponent))
+        } else {
+            let a = UIAlertController(title: "Unsupported format",
+                message: "This file type is not supported by the player.", preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "OK", style: .default))
+            present(a, animated: true)
+        }
+    }
+    override func tableView(_ t: UITableView, canEditRowAt ip: IndexPath) -> Bool {
+        Section(rawValue: ip.section) == .completed && ip.row < files.count
+    }
+    override func tableView(_ t: UITableView,
+                            commit style: UITableViewCell.EditingStyle, forRowAt ip: IndexPath) {
+        guard style == .delete, ip.row < files.count else { return }
+        try? FileManager.default.removeItem(at: files[ip.row])
         t.reloadData()
     }
 }
