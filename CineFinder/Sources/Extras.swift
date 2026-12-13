@@ -166,9 +166,46 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
         }
         return "Downloading…"
     }
+    var backgroundCompletionHandler: (() -> Void)?
+    private let namesKey = "CineFinder.downloadNames"
+    private func persistNames() {
+        UserDefaults.standard.set(
+            Dictionary(uniqueKeysWithValues: names.map { (String($0.key), $0.value) }),
+            forKey: namesKey)
+    }
     private override init() {
         super.init()
-        session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+        let config = URLSessionConfiguration.background(
+            withIdentifier: "com.libane25.cinefinder.downloads")
+        config.sessionSendsLaunchEvents = true
+        config.isDiscretionary = false
+        session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        if let saved = UserDefaults.standard.dictionary(forKey: namesKey) as? [String: String] {
+            for (k, v) in saved { if let id = Int(k) { names[id] = v } }
+        }
+        // Reconnect to downloads that kept running while app was away/killed.
+        session.getAllTasks { [weak self] tasks in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                for task in tasks {
+                    guard let dl = task as? URLSessionDownloadTask else { continue }
+                    let name = self.names[dl.taskIdentifier]
+                        ?? dl.originalRequest?.url?.lastPathComponent
+                        ?? "Download \(dl.taskIdentifier)"
+                    self.names[dl.taskIdentifier] = name
+                    if self.progress[name] == nil { self.progress[name] = 0 }
+                    self.bytes[name] = (dl.countOfBytesReceived, dl.countOfBytesExpectedToReceive)
+                }
+                self.persistNames()
+                NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
+            }
+        }
+    }
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        DispatchQueue.main.async { [weak self] in
+            self?.backgroundCompletionHandler?()
+            self?.backgroundCompletionHandler = nil
+        }
     }
     func start(url: URL, name: String) {
         var fileName = name.replacingOccurrences(of: "/", with: "-")
@@ -180,6 +217,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
         bytes[fileName] = (0, -1)
         let task = session.downloadTask(with: url)
         names[task.taskIdentifier] = fileName
+        persistNames()
         task.resume()
         NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
     }
@@ -206,6 +244,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didFinishDownloadingTo location: URL) {
         guard let name = names[downloadTask.taskIdentifier] else { return }
+        names[downloadTask.taskIdentifier] = nil; persistNames()
         let dest = FileStore.folder("Downloads").appendingPathComponent(name)
         try? FileManager.default.removeItem(at: dest)
         try? FileManager.default.moveItem(at: location, to: dest)
@@ -217,6 +256,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     didCompleteWithError error: Error?) {
         guard error != nil, let name = names[task.taskIdentifier] else { return }
+        names[task.taskIdentifier] = nil; persistNames()
         DispatchQueue.main.async {
             self.progress[name] = nil; self.bytes[name] = nil; self.lastPost[name] = nil
             NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
@@ -316,23 +356,65 @@ final class LiveViewController: UITableViewController, UIDocumentPickerDelegate 
         max(PlaylistStore.shared.playlists.count, 1)
     }
     override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
-        let cell = t.dequeueReusableCell(withIdentifier: "cell")
-            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "cell")
-        cell.backgroundColor = Theme.background
-        let list = PlaylistStore.shared.playlists
-        if list.isEmpty {
-            cell.textLabel?.text = "No playlists yet. Tap + to add your own M3U playlist URL or file."
-            cell.textLabel?.numberOfLines = 0
-            cell.textLabel?.textColor = Theme.secondary
-            cell.detailTextLabel?.text = nil
-            cell.accessoryType = .none
-        } else {
-            let p = list[ip.row]
-            cell.textLabel?.text = p.name
-            cell.textLabel?.textColor = .white
-            cell.detailTextLabel?.text = "\(p.channels.count) channels"
-            cell.detailTextLabel?.textColor = Theme.secondary
+        let cell = t.dequeueReusableCell(withIdentifier: LibraryCell.reuse, for: ip) as! LibraryCell
+        func empty(_ text: String) {
+            cell.configure(title: text, subtitle: nil, poster: nil, titleColor: Theme.secondary)
+        }
+        switch Section(rawValue: ip.section) {
+        case .continueWatching:
+            let list = ProgressStore.shared.entries
+            if list.isEmpty { empty("Playback you pause will resume from here.") }
+            else {
+                let e = list[ip.row]
+                let pct = e.duration > 0 ? Int(e.seconds / e.duration * 100) : 0
+                cell.configure(title: e.title,
+                               subtitle: "\(pct)% watched · \(Int(e.seconds / 60)) min in",
+                               poster: nil)
+                cell.accessoryType = .disclosureIndicator
+            }
+        case .favorites, .history:
+            let list = ip.section == Section.favorites.rawValue
+                ? LibraryStore.shared.favorites : LibraryStore.shared.history
+            if list.isEmpty {
+                empty(ip.section == Section.favorites.rawValue
+                      ? "No favorites yet — tap the heart on a title."
+                      : "Titles you open will appear here.")
+            } else {
+                let item = list[ip.row]
+                cell.configure(title: item.name,
+                               subtitle: [item.yearText,
+                                   item.ratingText.map { "★ \($0)" }]
+                                   .compactMap { $0 }.joined(separator: " · "),
+                               poster: item.poster)
+                cell.accessoryType = .disclosureIndicator
+            }
+        case .local, .downloads:
+            let folder = ip.section == Section.local.rawValue ? "Local" : "Downloads"
+            let files = FileStore.files(in: folder)
+            let active = folder == "Downloads"
+                ? DownloadManager.shared.progress.sorted { $0.key < $1.key } : []
+            if ip.row < active.count {
+                cell.configure(title: active[ip.row].key,
+                               subtitle: DownloadManager.shared.progressText(active[ip.row].key),
+                               poster: nil)
+            } else if files.isEmpty && active.isEmpty {
+                empty(folder == "Local"
+                      ? "Tap the folder icon to import video files (MP4/MOV/MKV and more)."
+                      : "Downloaded direct-link streams will appear here for offline play.")
+            } else if ip.row - active.count < files.count {
+                let file = files[ip.row - active.count]
+                cell.configure(title: file.lastPathComponent,
+                               subtitle: FileStore.sizeText(file), poster: nil)
+                cell.accessoryType = .disclosureIndicator
+            }
+        case .servers:
+            let rows = [("Jellyfin", "Browse your Jellyfin library"),
+                        ("Plex", "Browse your Plex library"),
+                        ("Trakt Watchlist", "Your Trakt movie watchlist")]
+            cell.configure(title: rows[ip.row].0, subtitle: rows[ip.row].1, poster: nil)
             cell.accessoryType = .disclosureIndicator
+        case .none:
+            break
         }
         return cell
     }
@@ -904,6 +986,92 @@ final class SettingsViewController: UITableViewController {
     }
 }
 
+
+// Fixed-size library row: poster can never blow up the cell or squeeze the title.
+final class LibraryCell: UITableViewCell {
+    static let reuse = "LibraryCell"
+    private static let imageCache = NSCache<NSString, UIImage>()
+    let posterView = UIImageView()
+    let titleLabel = UILabel()
+    let subtitleLabel = UILabel()
+    private var imageURLString: String?
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: .default, reuseIdentifier: reuseIdentifier)
+        backgroundColor = Theme.background
+        posterView.contentMode = .scaleAspectFill
+        posterView.clipsToBounds = true
+        posterView.layer.cornerRadius = 6
+        posterView.backgroundColor = Theme.card
+        posterView.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.textColor = .white
+        titleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
+        titleLabel.numberOfLines = 2
+        titleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.textColor = Theme.secondary
+        subtitleLabel.font = .systemFont(ofSize: 13)
+        subtitleLabel.numberOfLines = 1
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        let stack = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
+        stack.axis = .vertical; stack.spacing = 3; stack.alignment = .leading
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(posterView)
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            posterView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            posterView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            posterView.widthAnchor.constraint(equalToConstant: 54),
+            posterView.heightAnchor.constraint(equalToConstant: 80),
+            posterView.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 6),
+            posterView.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -6),
+            stack.leadingAnchor.constraint(equalTo: posterView.trailingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            stack.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            stack.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -8)
+        ])
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        imageURLString = nil
+        posterView.image = nil
+        titleLabel.text = nil
+        subtitleLabel.text = nil
+        accessoryType = .none
+    }
+    func configure(title: String, subtitle: String?, poster: String?, titleColor: UIColor = .white) {
+        titleLabel.text = title
+        titleLabel.textColor = titleColor
+        subtitleLabel.text = subtitle
+        subtitleLabel.isHidden = (subtitle ?? "").isEmpty
+        imageURLString = poster
+        posterView.image = UIImage(systemName: "film")
+        posterView.tintColor = Theme.secondary
+        guard let poster = poster,
+              let url = URL(string: poster.replacingOccurrences(of: "/small/", with: "/medium/"))
+        else { return }
+        if let cached = Self.imageCache.object(forKey: poster as NSString) {
+            posterView.image = cached; return
+        }
+        let requested = poster
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            guard let data = data, let full = UIImage(data: data) else { return }
+            // Downsample to thumbnail size so scrolling stays smooth.
+            let target = CGSize(width: 108, height: 160)
+            let thumb = UIGraphicsImageRenderer(size: target).image { _ in
+                full.draw(in: CGRect(origin: .zero, size: target))
+            }
+            Self.imageCache.setObject(thumb, forKey: requested as NSString)
+            DispatchQueue.main.async {
+                guard let self = self, self.imageURLString == requested else { return }
+                self.posterView.image = thumb
+            }
+        }.resume()
+    }
+}
+
 // MARK: - Expanded Library
 
 final class Library2ViewController: UITableViewController, UIDocumentPickerDelegate {
@@ -930,10 +1098,19 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
             UIBarButtonItem(image: UIImage(systemName: "folder.badge.plus"), style: .plain,
                             target: self, action: #selector(importTapped))
         ]
+        tableView.register(LibraryCell.self, forCellReuseIdentifier: LibraryCell.reuse)
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 92
         NotificationCenter.default.addObserver(
             self, selector: #selector(reload), name: .cineDownloadsChanged, object: nil)
     }
-    @objc private func reload() { tableView.reloadData() }
+    @objc private func reload() {
+        // Only the Downloads section changes on progress ticks; reloading
+        // everything caused stutter and poster/title resizing.
+        guard isViewLoaded, view.window != nil else { return }
+        tableView.reloadSections(
+            IndexSet(integer: Section.downloads.rawValue), with: .none)
+    }
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated); tableView.reloadData()
     }
