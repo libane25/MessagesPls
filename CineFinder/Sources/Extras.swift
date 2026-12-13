@@ -1050,6 +1050,9 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
         super.viewDidLoad()
         view.backgroundColor = Theme.background
         tableView.backgroundColor = Theme.background
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            image: UIImage(systemName: "person.crop.circle"), style: .plain,
+            target: self, action: #selector(profilesTapped))
         navigationItem.rightBarButtonItems = [
             UIBarButtonItem(image: UIImage(systemName: "gearshape"), style: .plain,
                             target: self, action: #selector(settingsTapped)),
@@ -1071,6 +1074,11 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
     }
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated); tableView.reloadData()
+    }
+    @objc private func profilesTapped() {
+        let picker = ProfilePickerViewController()
+        picker.modalPresentationStyle = .fullScreen
+        present(picker, animated: true)
     }
     @objc private func settingsTapped() {
         navigationController?.pushViewController(SettingsViewController(), animated: true)
