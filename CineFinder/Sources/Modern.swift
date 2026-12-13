@@ -833,6 +833,10 @@ final class CinePlayerViewController: UIViewController,
         view.addGestureRecognizer(doubleTap)
         view.addGestureRecognizer(tap)
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panGesture(_:)))
+        pan.delegate = self
+        pan.cancelsTouchesInView = false
+        pan.delaysTouchesBegan = false
+        pan.maximumNumberOfTouches = 1
         view.addGestureRecognizer(pan)
     }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -871,6 +875,9 @@ final class CinePlayerViewController: UIViewController,
                 : (volumeSlider?.value ?? AVAudioSession.sharedInstance().outputVolume)
         case .changed:
             let translation = gesture.translation(in: view)
+            // Only vertical-dominant pans adjust brightness/volume; anything
+            // else (taps, button presses, horizontal moves) is left alone.
+            guard abs(translation.y) > 12, abs(translation.y) > abs(translation.x) else { return }
             let delta = Float(-translation.y / max(view.bounds.height, 1)) * 1.2
             let value = min(1, max(0, panStartValue + delta))
             if panIsBrightness {
@@ -1156,6 +1163,10 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
             subtitleLabel.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -14)
         ])
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panGesture(_:)))
+        pan.delegate = self
+        pan.cancelsTouchesInView = false
+        pan.delaysTouchesBegan = false
+        pan.maximumNumberOfTouches = 1
         view.addGestureRecognizer(pan)
         let tap = UITapGestureRecognizer(target: self, action: #selector(singleTap))
         tap.delegate = self
@@ -1374,6 +1385,9 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
                 : (volumeSlider?.value ?? AVAudioSession.sharedInstance().outputVolume)
         case .changed:
             let translation = gesture.translation(in: view)
+            // Only vertical-dominant pans adjust brightness/volume; anything
+            // else (taps, button presses, horizontal moves) is left alone.
+            guard abs(translation.y) > 12, abs(translation.y) > abs(translation.x) else { return }
             let delta = Float(-translation.y / max(view.bounds.height, 1)) * 1.2
             let value = min(1, max(0, panStartValue + delta))
             if panIsBrightness {
