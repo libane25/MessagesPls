@@ -134,6 +134,48 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.libane25.messageslt</string>
+			<key>key</key>
+			<string>readOnTyping</string>
+			<key>label</key>
+			<string>Mark read when I start typing</string>
+			<key>PostNotification</key>
+			<string>com.libane25.messageslt/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.libane25.messageslt</string>
+			<key>key</key>
+			<string>readOnReact</string>
+			<key>label</key>
+			<string>Mark read when I react</string>
+			<key>PostNotification</key>
+			<string>com.libane25.messageslt/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.libane25.messageslt</string>
+			<key>key</key>
+			<string>showReadUnreadButton</string>
+			<key>label</key>
+			<string>Read/unread button in conversation</string>
+			<key>PostNotification</key>
+			<string>com.libane25.messageslt/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
 			<string>Privacy</string>
@@ -169,6 +211,38 @@
 			<string>unreadColor</string>
 			<key>label</key>
 			<string>Unread indicator colour</string>
+			<key>validTitles</key>
+			<array>
+				<string>Default</string>
+				<string>Blue</string>
+				<string>Red</string>
+				<string>Green</string>
+				<string>Purple</string>
+				<string>Orange</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<string>default</string>
+				<string>blue</string>
+				<string>red</string>
+				<string>green</string>
+				<string>purple</string>
+				<string>orange</string>
+			</array>
+			<key>PostNotification</key>
+			<string>com.libane25.messageslt/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSListItemsCell</string>
+			<key>default</key>
+			<string>default</string>
+			<key>defaults</key>
+			<string>com.libane25.messageslt</string>
+			<key>key</key>
+			<string>manualUnreadColor</string>
+			<key>label</key>
+			<string>Manual unread colour</string>
 			<key>validTitles</key>
 			<array>
 				<string>Default</string>
