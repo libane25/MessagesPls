@@ -1,7 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
-#import <MobileCoreServices/MobileCoreServices.h>
 #import <stdlib.h>
 #import <stdio.h>
 #import <stdarg.h>
@@ -49,17 +48,6 @@ static NSString *MPLMIMETypeForURL(NSURL *url) {
         UTType *type = [UTType typeWithFilenameExtension:url.pathExtension];
         NSString *mime = type.preferredMIMEType;
         if (mime.length) return mime;
-    }
-    CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension,
-        (__bridge CFStringRef)(url.pathExtension ?: @""), NULL);
-    if (uti) {
-        CFStringRef mimeRef = UTTypeCopyPreferredTagWithClass(uti, kUTTagClassMIMEType);
-        CFRelease(uti);
-        if (mimeRef) {
-            NSString *mime = [(__bridge NSString *)mimeRef copy];
-            CFRelease(mimeRef);
-            if (mime.length) return mime;
-        }
     }
     return @"application/octet-stream";
 }
