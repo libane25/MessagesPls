@@ -9,6 +9,7 @@
 
 static const void *MPLFilesButtonKey = &MPLFilesButtonKey;
 static __weak UIViewController *MPLActiveComposeController = nil;
+static __weak id MPLActiveChatController = nil;
 
 static void MPLLog(NSString *format, ...) {
     va_list args; va_start(args, format);
@@ -49,8 +50,20 @@ static NSString *MPLMIMETypeForURL(NSURL *url) {
         NSString *mime = type.preferredMIMEType;
         if (mime.length) return mime;
     }
+    CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension,
+        (__bridge CFStringRef)(url.pathExtension ?: @""), NULL);
+    if (uti) {
+        CFStringRef mimeRef = UTTypeCopyPreferredTagWithClass(uti, kUTTagClassMIMEType);
+        CFRelease(uti);
+        if (mimeRef) {
+            NSString *mime = [(__bridge NSString *)mimeRef copy];
+            CFRelease(mimeRef);
+            if (mime.length) return mime;
+        }
+    }
     return @"application/octet-stream";
 }
+
 static void MPLInsertFiles(NSArray<NSURL *> *urls) {
     UIViewController *compose=MPLCurrentComposeController();
     MPLLog(@"[MessagesPls] INSERT START count=%lu compose=%p class=%@",(unsigned long)urls.count,compose,compose ? NSStringFromClass(object_getClass(compose)) : @"nil");
@@ -76,14 +89,33 @@ static void MPLInsertFiles(NSArray<NSURL *> *urls) {
             NSString *mime=MPLMIMETypeForURL(localURL);
             BOOL accepted=YES;
             SEL acceptsSEL=NSSelectorFromString(@"acceptsMIMEType:");
-            if([compose respondsToSelector:acceptsSEL]) {
-                accepted=((BOOL(*)(id,SEL,id))[compose methodForSelector:acceptsSEL])(compose,acceptsSEL,mime);
+            Class composeClass=object_getClass(compose);
+            if([composeClass respondsToSelector:acceptsSEL]) {
+                accepted=((BOOL(*)(id,SEL,id))[composeClass methodForSelector:acceptsSEL])(composeClass,acceptsSEL,mime);
             }
             MPLLog(@"[MessagesPls] FILE READY name=%@ bytes=%llu mime=%@ accepts=%d path=%@",name,
                 (unsigned long long)[[[NSFileManager defaultManager] attributesOfItemAtPath:destination error:nil] fileSize],mime,accepted,destination);
 
             BOOL inserted=NO;
-            if([compose respondsToSelector:urlSEL]) {
+            // Primary path: CKChatController appendCompositionFromItemProviders:
+            // is the paste/drop route and accepts generic files, unlike
+            // insertAttachmentWithURL: which rejects non-media MIME types.
+            id chatController=MPLActiveChatController;
+            SEL appendSEL=NSSelectorFromString(@"appendCompositionFromItemProviders:");
+            if(chatController && [chatController respondsToSelector:appendSEL]) {
+                NSItemProvider *provider=[[NSItemProvider alloc] initWithContentsOfURL:localURL];
+                if(provider) {
+                    MPLLog(@"[MessagesPls] TRY ITEMPROVIDER uti=%@",provider.registeredTypeIdentifiers);
+                    ((void(*)(id,SEL,id))[chatController methodForSelector:appendSEL])(chatController,appendSEL,@[provider]);
+                    inserted=YES;
+                    MPLLog(@"[MessagesPls] ITEMPROVIDER append dispatched");
+                } else {
+                    MPLLog(@"[MessagesPls] ITEMPROVIDER creation failed for %@",name);
+                }
+            } else {
+                MPLLog(@"[MessagesPls] ITEMPROVIDER path unavailable chatController=%p",chatController);
+            }
+            if(!inserted && [compose respondsToSelector:urlSEL]) {
                 Method m=class_getInstanceMethod(object_getClass(compose),urlSEL);
                 MPLLog(@"[MessagesPls] TRY URL method encoding=%s",m ? method_getTypeEncoding(m) : "unknown");
                 inserted=((BOOL(*)(id,SEL,id,id))[compose methodForSelector:urlSEL])(compose,urlSEL,localURL,name);
@@ -132,7 +164,12 @@ static void MPLOpenFiles(id sender) {
     if(!presenter) presenter=MPLCurrentComposeController();
     if(!presenter){ MPLLog(@"[MessagesPls] no presenter found"); return; }
     [MPLFilesPicker presentFromViewController:presenter completion:^(NSArray<NSURL *> *urls){
-        if(urls.count) MPLInsertFiles(urls);
+        if(!urls.count) return;
+        // Wait for the picker/menu dismissal to finish; inserting while a
+        // modal is still on screen gets silently dropped by Messages.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.45*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+            MPLInsertFiles(urls);
+        });
     }];
 }
 
@@ -209,6 +246,14 @@ static void MPLAddFilesButtonToMenuObject(id menuObject) {
 }
 %new
 - (void)mpl_openFiles:(id)sender { MPLOpenFiles(sender); }
+%end
+
+%hook CKChatController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    MPLActiveChatController = self;
+    MPLLog(@"[MessagesPls] active chat controller captured %@",NSStringFromClass(object_getClass(self)));
+}
 %end
 
 %ctor {
