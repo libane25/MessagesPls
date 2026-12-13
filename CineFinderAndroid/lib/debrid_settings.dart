@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'debrid.dart';
-import 'widgets.dart';
 
 class DebridSettingsCard extends StatefulWidget {
   const DebridSettingsCard({super.key});
