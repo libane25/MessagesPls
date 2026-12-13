@@ -585,6 +585,53 @@ final class PosterCell: UICollectionViewCell {
     }
 }
 
+
+final class HomeCategoryCell: UITableViewCell {
+    static let reuse = "HomeCategoryCell"
+    var onChoose: ((String) -> Void)?
+    private let scroll = UIScrollView()
+    private let stack = UIStackView()
+    private let categories = ["Movies", "TV", "Anime", "Categories"]
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear
+        selectionStyle = .none
+        scroll.showsHorizontalScrollIndicator = false
+        stack.axis = .horizontal
+        stack.spacing = 9
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(scroll)
+        scroll.addSubview(stack)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
+            scroll.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5),
+            scroll.heightAnchor.constraint(equalToConstant: 48),
+            stack.topAnchor.constraint(equalTo: scroll.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scroll.trailingAnchor, constant: -16),
+            stack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+            stack.heightAnchor.constraint(equalTo: scroll.heightAnchor)
+        ])
+        for title in categories {
+            let button = UIButton(type: .system)
+            button.setTitle(title + (title == "Categories" ? "  ▾" : ""), for: .normal)
+            button.setTitleColor(.white, for: .normal)
+            button.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+            button.backgroundColor = Theme.card
+            button.layer.cornerRadius = 17
+            button.layer.borderWidth = 1
+            button.layer.borderColor = UIColor.white.withAlphaComponent(0.08).cgColor
+            button.contentEdgeInsets = UIEdgeInsets(top: 8, left: 17, bottom: 8, right: 17)
+            button.addAction(UIAction { [weak self] _ in self?.onChoose?(title) }, for: .touchUpInside)
+            stack.addArrangedSubview(button)
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+}
+
 // MARK: - Home
 
 struct HomeRow { let title: String; let items: [MediaItem] }
@@ -706,8 +753,8 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         view.backgroundColor = Theme.background
         let brand = UIStackView()
         brand.axis = .horizontal; brand.alignment = .center; brand.spacing = 7
-        let mark = makeLabel("T", size: 25, weight: .heavy, color: Theme.accent)
-        let homeTitle = makeLabel("Home", size: 21, weight: .bold, color: .white)
+        let mark = makeLabel("▶", size: 20, weight: .heavy, color: Theme.accent)
+        let homeTitle = makeLabel("CineFinder", size: 21, weight: .bold, color: .white)
         brand.addArrangedSubview(mark); brand.addArrangedSubview(homeTitle)
         navigationItem.titleView = brand
         navigationItem.largeTitleDisplayMode = .never
@@ -718,6 +765,7 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         table.separatorStyle = .none
         table.dataSource = self; table.delegate = self
         table.register(HeroCarouselCell.self, forCellReuseIdentifier: HeroCarouselCell.reuse)
+        table.register(HomeCategoryCell.self, forCellReuseIdentifier: HomeCategoryCell.reuse)
         table.register(SkeletonCell.self, forCellReuseIdentifier: SkeletonCell.reuse)
         table.register(CarouselCell.self, forCellReuseIdentifier: CarouselCell.reuse)
         table.refreshControl = UIRefreshControl()
@@ -838,12 +886,66 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
             self.rebuildLocalRows()
         }
     }
+
+    private func selectHomeCategory(_ choice: String) {
+        if choice == "Categories" {
+            let sheet = UIAlertController(title: "Browse categories", message: nil, preferredStyle: .actionSheet)
+            let genres = ["Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary",
+                          "Drama", "Family", "Fantasy", "Horror", "Mystery", "Romance", "Science Fiction", "Thriller"]
+            for genre in genres {
+                sheet.addAction(UIAlertAction(title: genre, style: .default) { [weak self] _ in
+                    self?.loadGenre(genre)
+                })
+            }
+            sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            sheet.popoverPresentationController?.sourceView = view
+            sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.safeAreaInsets.top + 70, width: 1, height: 1)
+            present(sheet, animated: true)
+        } else if choice == "Movies" {
+            loadCatalogType("movie", title: "Popular Movies")
+        } else if choice == "TV" {
+            loadCatalogType("series", title: "Popular TV")
+        } else {
+            loadGenre("Animation")
+        }
+    }
+    private func loadCatalogType(_ type: String, title: String) {
+        loading = true
+        spinner.startAnimating()
+        StremioClient.shared.catalog(type: type) { [weak self] result in
+            guard let self = self else { return }
+            self.loading = false
+            self.spinner.stopAnimating()
+            if case .success(let items) = result {
+                self.rows = items.isEmpty ? [] : [HomeRow(title: title, items: items)]
+                self.heroItems = Array(items.filter { $0.background != nil }.prefix(5))
+                if self.heroItems.isEmpty { self.heroItems = Array(items.prefix(5)) }
+                self.table.reloadData()
+            }
+        }
+    }
+    private func loadGenre(_ genre: String) {
+        loading = true
+        spinner.startAnimating()
+        StremioClient.shared.genre(genre) { [weak self] result in
+            guard let self = self else { return }
+            self.loading = false
+            self.spinner.stopAnimating()
+            if case .success(let items) = result {
+                self.rows = items.isEmpty ? [] : [HomeRow(title: genre, items: items)]
+                self.heroItems = Array(items.filter { $0.background != nil }.prefix(5))
+                if self.heroItems.isEmpty { self.heroItems = Array(items.prefix(5)) }
+                self.table.reloadData()
+            }
+        }
+    }
+
     private func open(_ item: MediaItem) {
         navigationController?.pushViewController(DetailViewController(item: item), animated: true)
     }
     func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int {
         if showSkeleton && rows.isEmpty { return 3 }
-        return rows.count + (heroItems.isEmpty ? 0 : 1)
+        return rows.count + 1 + (heroItems.isEmpty ? 0 : 1)
     }
     func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
         if showSkeleton && rows.isEmpty {
@@ -856,7 +958,14 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
             cell.onSelect = { [weak self] in self?.open($0) }
             return cell
         }
-        let row = rows[ip.row - (heroItems.isEmpty ? 0 : 1)]
+        let categoryRow = heroItems.isEmpty ? 0 : 1
+        if ip.row == categoryRow {
+            let cell = t.dequeueReusableCell(withIdentifier: HomeCategoryCell.reuse, for: ip)
+                as! HomeCategoryCell
+            cell.onChoose = { [weak self] choice in self?.selectHomeCategory(choice) }
+            return cell
+        }
+        let row = rows[ip.row - categoryRow - 1]
         let cell = t.dequeueReusableCell(withIdentifier: CarouselCell.reuse, for: ip) as! CarouselCell
         cell.configure(row)
         cell.onSelect = { [weak self] in self?.open($0) }
