@@ -95,3 +95,5 @@ jobs:
           path: ${{ runner.temp }}/CineFinder-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
+
+# Rebuild CineFinder after poster initializer fix.
