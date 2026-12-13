@@ -3,10 +3,6 @@ options:
   bundleIdPrefix: com.libane25
   deploymentTarget:
     iOS: "15.0"
-packages:
-  VLCKit:
-    url: https://code.videolan.org/videolan/VLCKit.git
-    branch: master
 targets:
   CineFinder:
     type: application
@@ -20,7 +16,6 @@ targets:
       - sdk: MediaPlayer.framework
       - sdk: UserNotifications.framework
       - sdk: SafariServices.framework
-      - package: VLCKit
     preBuildScripts:
       - name: Generate App Icon
         script: python3 "$SRCROOT/make_icon.py" "$SRCROOT/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
