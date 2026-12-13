@@ -2,7 +2,7 @@ name: CineFinder Android
 
 on:
   push:
-    branches: [cinefinder]
+    branches: [cinefinder, cinefinder-debrid-integration]
     paths:
       - 'CineFinderAndroid/**'
       - '.github/workflows/cinefinder-android.yml'
