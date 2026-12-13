@@ -1,6 +1,6 @@
 Package: com.libane25.messagespls
 Name: MessagesPls
-Version: 2.0.1~dev2
+Version: 2.0.2~dev3
 Architecture: iphoneos-arm
 Description: Experimental Messages enhancements: extended video trimming and generic file attachments.
 Maintainer: libane25
