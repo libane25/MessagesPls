@@ -1197,3 +1197,124 @@ final class GuideViewController: UITableViewController {
                              from: self, resumeKey: "live:\(playlist.channels[ip.row].url)")
     }
 }
+
+// MARK: - TMDB catalogue (optional, user's own API key)
+
+enum TMDBClient {
+    static var apiKey: String { ServerSettings.get("tmdbKey") }
+    static var isConfigured: Bool { !apiKey.isEmpty }
+
+    private static func request(_ path: String) -> URLRequest? {
+        let key = apiKey
+        guard !key.isEmpty else { return nil }
+        // Long JWT-like values are v4 read access tokens; short hex is a v3 key.
+        let isToken = key.contains(".") && key.count > 40
+        var urlString = "https://api.themoviedb.org/3/\(path)"
+        if !isToken {
+            urlString += (path.contains("?") ? "&" : "?") + "api_key=\(key)"
+        }
+        guard let url = URL(string: urlString) else { return nil }
+        var req = URLRequest(url: url)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if isToken {
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
+        return req
+    }
+
+    private static let genreNames: [Int: String] = [
+        28: "Action", 12: "Adventure", 16: "Animation", 35: "Comedy",
+        80: "Crime", 99: "Documentary", 18: "Drama", 10751: "Family",
+        14: "Fantasy", 36: "History", 27: "Horror", 10402: "Music",
+        9648: "Mystery", 10749: "Romance", 878: "Sci-Fi", 10770: "TV Movie",
+        53: "Thriller", 10752: "War", 37: "Western", 10759: "Action & Adventure",
+        10762: "Kids", 10763: "News", 10764: "Reality", 10765: "Sci-Fi & Fantasy",
+        10766: "Soap", 10767: "Talk", 10768: "War & Politics"
+    ]
+
+    private static func mapItem(_ raw: [String: Any], type: String) -> MediaItem? {
+        guard let tmdbId = raw["id"] as? Int else { return nil }
+        let name = (raw["title"] as? String) ?? (raw["name"] as? String) ?? "Untitled"
+        let date = (raw["release_date"] as? String) ?? (raw["first_air_date"] as? String) ?? ""
+        let rating = raw["vote_average"] as? Double
+        let genreIds = raw["genre_ids"] as? [Int] ?? []
+        var dict: [String: Any] = [
+            "id": "tmdb:\(type):\(tmdbId)",
+            "type": type,
+            "name": name,
+            "year": String(date.prefix(4)),
+            "genres": genreIds.compactMap { genreNames[$0] }
+        ]
+        if let poster = raw["poster_path"] as? String {
+            dict["poster"] = "https://image.tmdb.org/t/p/w500\(poster)"
+        }
+        if let backdrop = raw["backdrop_path"] as? String {
+            dict["background"] = "https://image.tmdb.org/t/p/original\(backdrop)"
+        }
+        if let overview = raw["overview"] as? String { dict["description"] = overview }
+        if let rating = rating, rating > 0 {
+            dict["imdbRating"] = String(format: "%.1f", rating)
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              var item = try? JSONDecoder().decode(MediaItem.self, from: data) else { return nil }
+        item.tmdbId = tmdbId
+        return item
+    }
+
+    static func list(_ path: String, type: String,
+                     completion: @escaping ([MediaItem]) -> Void) {
+        guard let req = request(path) else { completion([]); return }
+        fetchJSON(req) { obj in
+            let results = (obj as? [String: Any])?["results"] as? [[String: Any]] ?? []
+            completion(results.compactMap { mapItem($0, type: type) })
+        }
+    }
+
+    /// Home rows from TMDB. Empty result => caller falls back to Cinemeta.
+    static func homeRows(completion: @escaping ([HomeRow], [MediaItem]) -> Void) {
+        guard isConfigured else { completion([], []); return }
+        let specs: [(title: String, path: String, type: String)] = [
+            ("Trending Movies", "trending/movie/week", "movie"),
+            ("Trending Series", "trending/tv/week", "series"),
+            ("Popular Movies", "movie/popular", "movie"),
+            ("Popular Series", "tv/popular", "series"),
+            ("Top Rated Movies", "movie/top_rated", "movie"),
+            ("Coming Soon", "movie/upcoming", "movie"),
+            ("Top Rated Series", "tv/top_rated", "series")
+        ]
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var byTitle: [String: [MediaItem]] = [:]
+        for spec in specs {
+            group.enter()
+            list(spec.path, type: spec.type) { items in
+                lock.lock(); byTitle[spec.title] = items; lock.unlock()
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            var rows: [HomeRow] = []
+            for spec in specs {
+                if let items = byTitle[spec.title], !items.isEmpty {
+                    rows.append(HomeRow(title: spec.title, items: items))
+                }
+            }
+            let hero = Array((byTitle["Trending Movies"] ?? [])
+                .filter { $0.background != nil }.prefix(5))
+            completion(rows, hero)
+        }
+    }
+
+    /// Resolve a TMDB item to its IMDb id for Cinemeta meta/providers.
+    static func resolveIMDbId(_ item: MediaItem, completion: @escaping (String?) -> Void) {
+        guard let tmdbId = item.tmdbId else { completion(nil); return }
+        let kind = (item.type ?? "movie") == "series" ? "tv" : "movie"
+        guard let req = request("\(kind)/\(tmdbId)/external_ids") else {
+            completion(nil); return
+        }
+        fetchJSON(req) { obj in
+            let imdb = (obj as? [String: Any])?["imdb_id"] as? String
+            completion((imdb?.isEmpty == false) ? imdb : nil)
+        }
+    }
+}
