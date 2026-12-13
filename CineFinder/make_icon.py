@@ -1,58 +1,52 @@
 #!/usr/bin/env python3
-"""Generate CineFinder 1024x1024 app icon (pure stdlib PNG)."""
+"""Generate the CineFinder cinematic app icon as a 1024px RGBA PNG."""
 import math, os, struct, sys, zlib
-
 S = 1024
 out = sys.argv[1] if len(sys.argv) > 1 else "icon-1024.png"
 os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
 
-def lerp(a, b, t): return a + (b - a) * t
 def clamp(v): return max(0, min(255, int(v)))
-
-rows = []
-cx = cy = S / 2
+def mix(a, b, t): return a + (b-a)*t
+rows=[]
+cx=cy=S/2
 for y in range(S):
-    row = bytearray()
+    row=bytearray()
     for x in range(S):
-        # deep navy -> violet diagonal gradient with radial glow
-        t = (x + y) / (2 * S)
-        r = lerp(8, 38, t); g = lerp(10, 18, t); b = lerp(28, 78, t)
-        d = math.hypot(x - cx, y - cy) / (S * 0.72)
-        glow = max(0.0, 1 - d) ** 2
-        r += 70 * glow; g += 40 * glow; b += 130 * glow
-        # film aperture rings
-        dist = math.hypot(x - cx, y - cy)
-        for rad, width, strength in [(372, 10, 0.85), (318, 5, 0.45), (428, 4, 0.35)]:
-            if abs(dist - rad) < width:
-                a = strength * (1 - abs(dist - rad) / width)
-                r = lerp(r, 150, a); g = lerp(g, 130, a); b = lerp(b, 255, a)
-        # sprocket holes around outer ring
-        ang = math.atan2(y - cy, x - cx)
-        seg = (ang + math.pi) / (2 * math.pi) * 24
-        if abs(dist - 372) < 34 and abs(seg - round(seg)) < 0.16:
-            r, g, b = 10, 10, 24
-        # glowing play triangle (shifted right for optical center)
-        tx, ty = x - (cx + 26), y - cy
-        # triangle vertices (-150,-190) (-150,190) (210,0)
-        if tx >= -150:
-            edge = 190 * (1 - (tx + 150) / 360)
-            if abs(ty) <= edge:
-                # soft edge
-                a = min(1.0, (edge - abs(ty)) / 6 + 0.5)
-                gt = (tx + 150) / 360
-                pr, pg, pb = lerp(255, 190, gt), lerp(255, 170, gt), 255
-                r = lerp(r, pr, a); g = lerp(g, pg, a); b = lerp(b, pb, a)
-        row += bytes((clamp(r), clamp(g), clamp(b), 255))
-    rows.append(b"\x00" + bytes(row))
-
-def chunk(tag, data):
-    c = struct.pack(">I", len(data)) + tag + data
-    return c + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
-
-png = b"\x89PNG\r\n\x1a\n"
-png += chunk(b"IHDR", struct.pack(">IIBBBBB", S, S, 8, 6, 0, 0, 0))
-png += chunk(b"IDAT", zlib.compress(b"".join(rows), 6))
-png += chunk(b"IEND", b"")
-with open(out, "wb") as f:
-    f.write(png)
-print("wrote", out, len(png))
+        # Midnight-indigo background with a soft violet/cyan cinematic glow.
+        dx=(x-cx)/S; dy=(y-cy)/S
+        glow=max(0,1-math.sqrt((dx*1.25)**2+(dy*1.25)**2))**2
+        t=(x+y)/(2*S)
+        r=mix(7,22,t)+38*glow
+        g=mix(10,17,t)+24*glow
+        b=mix(28,66,t)+100*glow
+        # Rounded-square inset border and subtle lens rings.
+        d=math.hypot(x-cx,y-cy)
+        if abs(d-414)<5:
+            r,g,b=mix(r,130,.72),mix(g,112,.72),mix(b,255,.72)
+        if abs(d-355)<3:
+            r,g,b=mix(r,90,.32),mix(g,105,.32),mix(b,205,.32)
+        # Film sprocket marks around the lens ring.
+        angle=math.atan2(y-cy,x-cx)
+        segment=(angle+math.pi)/(2*math.pi)*24
+        if abs(d-414)<17 and abs(segment-round(segment))<.17:
+            r,g,b=9,11,30
+        # A soft-edged, luminous play glyph.
+        px=x-(cx+12); py=y-cy
+        if -150 <= px <= 190:
+            edge=190*(1-(px+150)/340)
+            if abs(py)<=edge:
+                alpha=min(1,(edge-abs(py))/5+.5)
+                q=(px+150)/340
+                pr=mix(255,165,q); pg=mix(255,190,q); pb=255
+                r,g,b=mix(r,pr,alpha),mix(g,pg,alpha),mix(b,pb,alpha)
+        row.extend((clamp(r),clamp(g),clamp(b),255))
+    rows.append(b"\x00"+bytes(row))
+def chunk(tag,data):
+    body=struct.pack(">I",len(data))+tag+data
+    return body+struct.pack(">I",zlib.crc32(tag+data)&0xffffffff)
+png=b"\x89PNG\r\n\x1a\n"
+png+=chunk(b"IHDR",struct.pack(">IIBBBBB",S,S,8,6,0,0,0))
+png+=chunk(b"IDAT",zlib.compress(b"".join(rows),7))
+png+=chunk(b"IEND",b"")
+with open(out,"wb") as f: f.write(png)
+print("wrote",out,len(png))
