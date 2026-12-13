@@ -198,7 +198,7 @@ struct Channel: Codable, Equatable {
     let url: String
     let logo: String?
     let group: String?
-    var tvgId: String?
+    var tvgId: String? = nil
 }
 
 struct Playlist: Codable, Equatable {
@@ -206,7 +206,7 @@ struct Playlist: Codable, Equatable {
     var name: String
     var sourceURL: String?
     var channels: [Channel]
-    var epgURL: String?
+    var epgURL: String? = nil
 }
 
 final class PlaylistStore {
@@ -347,7 +347,7 @@ final class LiveViewController: UITableViewController, UIDocumentPickerDelegate 
                   let text = alert.textFields?[1].text?.trimmingCharacters(in: .whitespaces),
                   let url = URL(string: text) else { return }
             let name = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespaces)
-            let epg = alert.textFields?.count ?? 0 > 2
+            let epg = (alert.textFields?.count ?? 0) > 2
                 ? alert.textFields?[2].text?.trimmingCharacters(in: .whitespaces) : nil
             self.fetchPlaylist(url: url,
                                name: (name?.isEmpty == false) ? name! : (url.host ?? "Playlist"),
