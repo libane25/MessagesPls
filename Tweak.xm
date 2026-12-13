@@ -10,7 +10,7 @@ static void MPLLog(NSString *format, ...) {
     NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
 
-    MPLLog(@"%@", message);
+    NSLog(@"%@", message);
     NSString *directory = @"/var/mobile/Library/Logs";
     NSString *path = [directory stringByAppendingPathComponent:@"MessagesPls.log"];
     [[NSFileManager defaultManager] createDirectoryAtPath:directory
@@ -19,7 +19,7 @@ static void MPLLog(NSString *format, ...) {
                                                     error:nil];
     FILE *file = fopen(path.fileSystemRepresentation, "a");
     if (file) {
-        NSString *line = [NSString stringWithFormat:@"%@ %@\\n", [NSDate date], message];
+        NSString *line = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], message];
         fputs(line.UTF8String, file);
         fflush(file);
         fclose(file);
