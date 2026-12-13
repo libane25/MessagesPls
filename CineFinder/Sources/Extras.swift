@@ -356,65 +356,23 @@ final class LiveViewController: UITableViewController, UIDocumentPickerDelegate 
         max(PlaylistStore.shared.playlists.count, 1)
     }
     override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
-        let cell = t.dequeueReusableCell(withIdentifier: LibraryCell.reuse, for: ip) as! LibraryCell
-        func empty(_ text: String) {
-            cell.configure(title: text, subtitle: nil, poster: nil, titleColor: Theme.secondary)
-        }
-        switch Section(rawValue: ip.section) {
-        case .continueWatching:
-            let list = ProgressStore.shared.entries
-            if list.isEmpty { empty("Playback you pause will resume from here.") }
-            else {
-                let e = list[ip.row]
-                let pct = e.duration > 0 ? Int(e.seconds / e.duration * 100) : 0
-                cell.configure(title: e.title,
-                               subtitle: "\(pct)% watched · \(Int(e.seconds / 60)) min in",
-                               poster: nil)
-                cell.accessoryType = .disclosureIndicator
-            }
-        case .favorites, .history:
-            let list = ip.section == Section.favorites.rawValue
-                ? LibraryStore.shared.favorites : LibraryStore.shared.history
-            if list.isEmpty {
-                empty(ip.section == Section.favorites.rawValue
-                      ? "No favorites yet — tap the heart on a title."
-                      : "Titles you open will appear here.")
-            } else {
-                let item = list[ip.row]
-                cell.configure(title: item.name,
-                               subtitle: [item.yearText,
-                                   item.ratingText.map { "★ \($0)" }]
-                                   .compactMap { $0 }.joined(separator: " · "),
-                               poster: item.poster)
-                cell.accessoryType = .disclosureIndicator
-            }
-        case .local, .downloads:
-            let folder = ip.section == Section.local.rawValue ? "Local" : "Downloads"
-            let files = FileStore.files(in: folder)
-            let active = folder == "Downloads"
-                ? DownloadManager.shared.progress.sorted { $0.key < $1.key } : []
-            if ip.row < active.count {
-                cell.configure(title: active[ip.row].key,
-                               subtitle: DownloadManager.shared.progressText(active[ip.row].key),
-                               poster: nil)
-            } else if files.isEmpty && active.isEmpty {
-                empty(folder == "Local"
-                      ? "Tap the folder icon to import video files (MP4/MOV/MKV and more)."
-                      : "Downloaded direct-link streams will appear here for offline play.")
-            } else if ip.row - active.count < files.count {
-                let file = files[ip.row - active.count]
-                cell.configure(title: file.lastPathComponent,
-                               subtitle: FileStore.sizeText(file), poster: nil)
-                cell.accessoryType = .disclosureIndicator
-            }
-        case .servers:
-            let rows = [("Jellyfin", "Browse your Jellyfin library"),
-                        ("Plex", "Browse your Plex library"),
-                        ("Trakt Watchlist", "Your Trakt movie watchlist")]
-            cell.configure(title: rows[ip.row].0, subtitle: rows[ip.row].1, poster: nil)
+        let cell = t.dequeueReusableCell(withIdentifier: "cell")
+            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "cell")
+        cell.backgroundColor = Theme.background
+        let list = PlaylistStore.shared.playlists
+        if list.isEmpty {
+            cell.textLabel?.text = "No playlists yet. Tap + to add your own M3U playlist URL or file."
+            cell.textLabel?.numberOfLines = 0
+            cell.textLabel?.textColor = Theme.secondary
+            cell.detailTextLabel?.text = nil
+            cell.accessoryType = .none
+        } else {
+            let p = list[ip.row]
+            cell.textLabel?.text = p.name
+            cell.textLabel?.textColor = .white
+            cell.detailTextLabel?.text = "\(p.channels.count) channels"
+            cell.detailTextLabel?.textColor = Theme.secondary
             cell.accessoryType = .disclosureIndicator
-        case .none:
-            break
         }
         return cell
     }
@@ -1151,18 +1109,9 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
         }
     }
     override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
-        let cell = t.dequeueReusableCell(withIdentifier: "cell")
-            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "cell")
-        cell.backgroundColor = Theme.background
-        cell.textLabel?.textColor = .white
-        cell.detailTextLabel?.textColor = Theme.secondary
-        cell.imageView?.image = nil
-        cell.accessoryType = .none
+        let cell = t.dequeueReusableCell(withIdentifier: LibraryCell.reuse, for: ip) as! LibraryCell
         func empty(_ text: String) {
-            cell.textLabel?.text = text
-            cell.textLabel?.textColor = Theme.secondary
-            cell.textLabel?.numberOfLines = 0
-            cell.detailTextLabel?.text = nil
+            cell.configure(title: text, subtitle: nil, poster: nil, titleColor: Theme.secondary)
         }
         switch Section(rawValue: ip.section) {
         case .continueWatching:
@@ -1170,9 +1119,10 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
             if list.isEmpty { empty("Playback you pause will resume from here.") }
             else {
                 let e = list[ip.row]
-                cell.textLabel?.text = e.title
                 let pct = e.duration > 0 ? Int(e.seconds / e.duration * 100) : 0
-                cell.detailTextLabel?.text = "\(pct)% watched · \(Int(e.seconds / 60)) min in"
+                cell.configure(title: e.title,
+                               subtitle: "\(pct)% watched · \(Int(e.seconds / 60)) min in",
+                               poster: nil)
                 cell.accessoryType = .disclosureIndicator
             }
         case .favorites, .history:
@@ -1184,19 +1134,12 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
                       : "Titles you open will appear here.")
             } else {
                 let item = list[ip.row]
-                cell.textLabel?.text = item.name
-                cell.detailTextLabel?.text = [item.yearText,
-                    item.ratingText.map { "★ \($0)" }].compactMap { $0 }.joined(separator: " · ")
+                cell.configure(title: item.name,
+                               subtitle: [item.yearText,
+                                   item.ratingText.map { "★ \($0)" }]
+                                   .compactMap { $0 }.joined(separator: " · "),
+                               poster: item.poster)
                 cell.accessoryType = .disclosureIndicator
-                if let poster = item.poster, let url = URL(string: poster) {
-                    cell.imageView?.image = UIImage(systemName: "film")
-                    URLSession.shared.dataTask(with: url) { data, _, _ in
-                        guard let data = data, let img = UIImage(data: data) else { return }
-                        DispatchQueue.main.async {
-                            if cell.textLabel?.text == item.name { cell.imageView?.image = img }
-                        }
-                    }.resume()
-                }
             }
         case .local, .downloads:
             let folder = ip.section == Section.local.rawValue ? "Local" : "Downloads"
@@ -1204,24 +1147,24 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
             let active = folder == "Downloads"
                 ? DownloadManager.shared.progress.sorted { $0.key < $1.key } : []
             if ip.row < active.count {
-                cell.textLabel?.text = active[ip.row].key
-                cell.detailTextLabel?.text = DownloadManager.shared.progressText(active[ip.row].key)
+                cell.configure(title: active[ip.row].key,
+                               subtitle: DownloadManager.shared.progressText(active[ip.row].key),
+                               poster: nil)
             } else if files.isEmpty && active.isEmpty {
                 empty(folder == "Local"
                       ? "Tap the folder icon to import video files (MP4/MOV/MKV and more)."
                       : "Downloaded direct-link streams will appear here for offline play.")
             } else if ip.row - active.count < files.count {
                 let file = files[ip.row - active.count]
-                cell.textLabel?.text = file.lastPathComponent
-                cell.detailTextLabel?.text = FileStore.sizeText(file)
+                cell.configure(title: file.lastPathComponent,
+                               subtitle: FileStore.sizeText(file), poster: nil)
                 cell.accessoryType = .disclosureIndicator
             }
         case .servers:
             let rows = [("Jellyfin", "Browse your Jellyfin library"),
                         ("Plex", "Browse your Plex library"),
                         ("Trakt Watchlist", "Your Trakt movie watchlist")]
-            cell.textLabel?.text = rows[ip.row].0
-            cell.detailTextLabel?.text = rows[ip.row].1
+            cell.configure(title: rows[ip.row].0, subtitle: rows[ip.row].1, poster: nil)
             cell.accessoryType = .disclosureIndicator
         case .none:
             break
