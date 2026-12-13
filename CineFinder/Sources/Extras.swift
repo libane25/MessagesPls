@@ -173,6 +173,11 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
         return "Downloading…"
     }
     var backgroundCompletionHandler: (() -> Void)?
+    /// Last download failure, shown in Downloads tab instead of vanishing silently.
+    var lastError: String? {
+        get { UserDefaults.standard.string(forKey: "CineFinder.downloadError") }
+        set { UserDefaults.standard.set(newValue, forKey: "CineFinder.downloadError") }
+    }
     private let namesKey = "CineFinder.downloadNames"
     private func persistNames() {
         UserDefaults.standard.set(
@@ -214,14 +219,24 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
         }
     }
     func start(url: URL, name: String) {
-        var fileName = name.replacingOccurrences(of: "/", with: "-")
-        if (fileName as NSString).pathExtension.isEmpty {
-            let ext = url.pathExtension.isEmpty ? "mp4" : url.pathExtension
+        var fileName = name
+            .replacingOccurrences(of: "[/:\\?%*|\"<>]", with: "-",
+                                  options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if fileName.isEmpty { fileName = "Download" }
+        let knownExts: Set<String> = ["mp4","mov","m4v","mkv","avi","wmv","flv","ts","m2ts","webm"]
+        if !knownExts.contains((fileName as NSString).pathExtension.lowercased()) {
+            let ext = knownExts.contains(url.pathExtension.lowercased())
+                ? url.pathExtension.lowercased() : "mp4"
             fileName += ".\(ext)"
         }
+        lastError = nil
         progress[fileName] = 0
         bytes[fileName] = (0, -1)
         let task = session.downloadTask(with: url)
+        // taskDescription survives app relaunch with the background task,
+        // unlike our in-memory/persisted identifier mapping.
+        task.taskDescription = fileName
         names[task.taskIdentifier] = fileName
         persistNames()
         task.resume()
@@ -249,11 +264,36 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
     }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didFinishDownloadingTo location: URL) {
-        guard let name = names[downloadTask.taskIdentifier] else { return }
+        // NEVER bail out here: the temp file is deleted when this returns.
+        let name = names[downloadTask.taskIdentifier]
+            ?? downloadTask.taskDescription
+            ?? downloadTask.response?.suggestedFilename
+            ?? downloadTask.originalRequest?.url?.lastPathComponent
+            ?? "Download \(downloadTask.taskIdentifier).mp4"
         names[downloadTask.taskIdentifier] = nil; persistNames()
-        let dest = FileStore.folder("Downloads").appendingPathComponent(name)
-        try? FileManager.default.removeItem(at: dest)
-        try? FileManager.default.moveItem(at: location, to: dest)
+        // Unique destination: never delete an existing completed file
+        // just because a new download has the same name.
+        let folder = FileStore.folder("Downloads")
+        var dest = folder.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            let base = (name as NSString).deletingPathExtension
+            let ext = (name as NSString).pathExtension
+            var n = 2
+            repeat {
+                dest = folder.appendingPathComponent(
+                    ext.isEmpty ? "\(base) (\(n))" : "\(base) (\(n)).\(ext)")
+                n += 1
+            } while FileManager.default.fileExists(atPath: dest.path)
+        }
+        do {
+            try FileManager.default.moveItem(at: location, to: dest)
+        } catch {
+            do {  // retry as copy before giving up
+                try FileManager.default.copyItem(at: location, to: dest)
+            } catch {
+                lastError = "Could not save \(name): \(error.localizedDescription)"
+            }
+        }
         DispatchQueue.main.async {
             self.progress[name] = nil; self.bytes[name] = nil; self.lastPost[name] = nil
             NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
@@ -261,8 +301,12 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
     }
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     didCompleteWithError error: Error?) {
-        guard error != nil, let name = names[task.taskIdentifier] else { return }
+        guard let error = error else { return }
+        let name = names[task.taskIdentifier] ?? task.taskDescription ?? "Download"
         names[task.taskIdentifier] = nil; persistNames()
+        if (error as NSError).code != NSURLErrorCancelled {
+            lastError = "\(name) failed: \(error.localizedDescription)"
+        }
         DispatchQueue.main.async {
             self.progress[name] = nil; self.bytes[name] = nil; self.lastPost[name] = nil
             NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
@@ -1296,7 +1340,15 @@ final class DownloadsViewController: UITableViewController {
     private var files: [URL] { FileStore.files(in: "Downloads") }
     override func numberOfSections(in t: UITableView) -> Int { Section.allCases.count }
     override func tableView(_ t: UITableView, titleForHeaderInSection s: Int) -> String? {
-        Section(rawValue: s)?.title
+        guard let section = Section(rawValue: s) else { return nil }
+        if section == .completed {
+            let total = files.reduce(Int64(0)) {
+                $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            }
+            let size = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+            return "Downloaded · \(files.count) file\(files.count == 1 ? "" : "s") · \(size)"
+        }
+        return section.title
     }
     override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int {
         switch Section(rawValue: s) {
@@ -1310,9 +1362,15 @@ final class DownloadsViewController: UITableViewController {
         switch Section(rawValue: ip.section) {
         case .active:
             if active.isEmpty {
-                cell.configure(title: "No active downloads.",
-                               subtitle: "Downloads keep running in the background.",
-                               poster: nil, titleColor: Theme.secondary)
+                if let err = DownloadManager.shared.lastError {
+                    cell.configure(title: "Last download problem",
+                                   subtitle: err, poster: nil,
+                                   titleColor: Theme.accent)
+                } else {
+                    cell.configure(title: "No active downloads.",
+                                   subtitle: "Downloads keep running in the background.",
+                                   poster: nil, titleColor: Theme.secondary)
+                }
             } else {
                 let name = active[ip.row].key
                 cell.configure(title: name,
