@@ -53,6 +53,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         if !AppSettings.kidsMode {
             controllers.append(nav(LiveViewController(), title: "Live TV", icon: "tv.fill"))
         }
+        controllers.append(nav(DownloadsViewController(), title: "Downloads",
+                               icon: "arrow.down.circle.fill"))
         controllers.append(nav(Library2ViewController(), title: "Library", icon: "heart.fill"))
         if !AppSettings.kidsMode {
             controllers.append(nav(AddonManagerViewController(),
@@ -1833,7 +1835,7 @@ final class DetailViewController: UIViewController {
                     dl.addAction(UIAction { [weak self] _ in
                         DownloadManager.shared.start(url: dlURL, name: name)
                         let a = UIAlertController(title: "Download started",
-                            message: "Your file will be available in Library → Downloads when it finishes. Only direct downloadable video links are supported.",
+                            message: "Your file will be available in the Downloads tab when it finishes. Only direct downloadable video links are supported.",
                             preferredStyle: .alert)
                         a.addAction(UIAlertAction(title: "OK", style: .default))
                         self?.present(a, animated: true)
@@ -1848,7 +1850,7 @@ final class DetailViewController: UIViewController {
         if let urlString = stream.url, let url = URL(string: urlString),
            ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
             PlayerPresenter.play(url: url, title: item.name, from: self,
-                                 resumeKey: item.id)
+                                 resumeKey: item.id, posterURL: item.poster)
         } else if let ext = stream.externalUrl, let url = URL(string: ext),
                   url.scheme?.lowercased() == "https" {
             present(SFSafariViewController(url: url), animated: true)
