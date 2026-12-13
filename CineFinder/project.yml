@@ -12,10 +12,10 @@ targets:
     resources:
       - Assets.xcassets
     dependencies:
-      - framework: AVKit.framework
-      - framework: MediaPlayer.framework
-      - framework: UserNotifications.framework
-      - framework: SafariServices.framework
+      - sdk: AVKit.framework
+      - sdk: MediaPlayer.framework
+      - sdk: UserNotifications.framework
+      - sdk: SafariServices.framework
     preBuildScripts:
       - name: Generate App Icon
         script: python3 "$SRCROOT/make_icon.py" "$SRCROOT/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
