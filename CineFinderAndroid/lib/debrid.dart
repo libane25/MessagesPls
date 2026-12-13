@@ -43,7 +43,7 @@ class DebridService {
 
   String _magnet(StreamItem stream) {
     final hash = (stream.infoHash ?? '').replaceAll(RegExp(r'[^a-fA-F0-9]'), '');
-    if (hash.length != 40 && hash.length != 64) {
+    if (hash.length != 40) {
       throw Exception('This stream does not contain a valid torrent hash.');
     }
     final params = <String>['xt=urn:btih:' + hash];
