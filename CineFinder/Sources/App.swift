@@ -1588,7 +1588,7 @@ final class AddonManagerViewController: UITableViewController {
     }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch selectedTab {
-        case 0: return max(AddonStore.shared.addons.count, 1)
+        case 0: return max(AddonStore.shared.addons.count, 1) + 1
         case 1: return section == 0 ? official.count : 1
         case 2: return filterKeys.count
         default: return 2
@@ -1606,21 +1606,29 @@ final class AddonManagerViewController: UITableViewController {
         switch selectedTab {
         case 0:
             let list = AddonStore.shared.addons
-            guard !list.isEmpty else {
+            if indexPath.row == 0 {
+                content.text = "Streaming services"
+                content.secondaryText = "TorBox, Real-Debrid, Premiumize and AllDebrid"
+                cell.accessoryType = .disclosureIndicator
+                cell.accessoryView = UIImageView(image: UIImage(systemName: "chevron.right"))
+                break
+            }
+            let addonIndex = indexPath.row - 1
+            guard list.indices.contains(addonIndex) else {
                 content.text = "No addons installed"
                 content.secondaryText = "Tap + to add a Stremio-compatible HTTPS manifest."
                 content.textProperties.color = Theme.secondary
                 cell.accessoryType = .none
                 break
             }
-            let addon = list[indexPath.row]
+            let addon = list[addonIndex]
             content.text = addon.name
             content.secondaryText = addon.manifestURL
             content.secondaryTextProperties.numberOfLines = 2
             let toggle = UISwitch()
             toggle.isOn = !AddonStore.shared.disabledIDs.contains(addon.id)
             toggle.onTintColor = Theme.accent
-            toggle.tag = indexPath.row
+            toggle.tag = addonIndex
             toggle.addTarget(self, action: #selector(toggleAddon(_:)), for: .valueChanged)
             cell.accessoryView = toggle
             cell.accessoryType = .disclosureIndicator
@@ -1670,8 +1678,10 @@ final class AddonManagerViewController: UITableViewController {
             if indexPath.section == 0, official.indices.contains(indexPath.row),
                let url = URL(string: official[indexPath.row].url) { install(url) }
             else { addTapped() }
-        } else if selectedTab == 0, indexPath.row < AddonStore.shared.addons.count {
-            let addon = AddonStore.shared.addons[indexPath.row]
+        } else if selectedTab == 0, indexPath.row == 0 {
+            navigationController?.pushViewController(DebridServicesViewController(), animated: true)
+        } else if selectedTab == 0, indexPath.row - 1 < AddonStore.shared.addons.count {
+            let addon = AddonStore.shared.addons[indexPath.row - 1]
             let alert = UIAlertController(title: addon.name, message: addon.manifestURL, preferredStyle: .actionSheet)
             alert.addAction(UIAlertAction(title: "Refresh manifest", style: .default) { [weak self] _ in
                 if let url = URL(string: addon.manifestURL) { self?.install(url) }
@@ -1680,7 +1690,7 @@ final class AddonManagerViewController: UITableViewController {
                 UIPasteboard.general.string = addon.manifestURL
             })
             alert.addAction(UIAlertAction(title: "Remove addon", style: .destructive) { [weak self] _ in
-                AddonStore.shared.remove(at: indexPath.row); self?.tableView.reloadData()
+                AddonStore.shared.remove(at: indexPath.row - 1); self?.tableView.reloadData()
             })
             alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
             alert.popoverPresentationController?.sourceView = tableView
