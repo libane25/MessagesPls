@@ -32,6 +32,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         }
         EpisodeNotifier.checkFavorites()
         _ = DownloadManager.shared
+        if AppSettings.profiles.count > 1, !AppSettings.hasPIN {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                self?.presentProfilePicker()
+            }
+        }
         if AppSettings.hasPIN {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 self?.presentPINLock()
@@ -55,6 +60,13 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         }
         tabs.viewControllers = controllers
     }
+    func presentProfilePicker() {
+        guard let root = window?.rootViewController,
+              root.presentedViewController == nil else { return }
+        let picker = ProfilePickerViewController()
+        picker.modalPresentationStyle = .fullScreen
+        root.present(picker, animated: true)
+    }
     private var pinPresented = false
     func presentPINLock() {
         guard AppSettings.hasPIN, !pinPresented,
@@ -63,7 +75,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let lock = PINLockViewController()
         lock.modalPresentationStyle = .fullScreen
         lock.isModalInPresentation = true
-        lock.onUnlock = { [weak self] in self?.pinPresented = false }
+        lock.onUnlock = { [weak self] in
+            self?.pinPresented = false
+            if AppSettings.profiles.count > 1 { self?.presentProfilePicker() }
+        }
         root.present(lock, animated: false)
     }
     func application(_ application: UIApplication,
@@ -1738,26 +1753,55 @@ final class DetailViewController: UIViewController {
                     self.sourcesStack.addArrangedSubview(
                         makeLabel(stream.addonName, size: 14, weight: .bold, color: Theme.secondary))
                 }
-                // Label-based row: multiline button titles overlapped rows.
-                let titleLabel = makeLabel("▶  \(stream.displayTitle)", size: 14)
-                titleLabel.numberOfLines = 3
-                titleLabel.lineBreakMode = .byTruncatingTail
-                let kindLabel = makeLabel(stream.kindText, size: 12, color: Theme.secondary)
-                kindLabel.numberOfLines = 2
-                kindLabel.lineBreakMode = .byTruncatingTail
-                let textStack = UIStackView(arrangedSubviews: [titleLabel, kindLabel])
-                textStack.axis = .vertical; textStack.spacing = 3
+                // Stremio-style stream card (presentation only).
+                let nameLines = (stream.name ?? "").split(separator: "\n").map(String.init)
+                let titleLines = (stream.title ?? "").split(separator: "\n").map(String.init)
+                let headline = nameLines.isEmpty
+                    ? stream.addonName
+                    : nameLines.joined(separator: " ")
+                let metaLines = titleLines.filter {
+                    $0.contains("👤") || $0.contains("💾") || $0.contains("⚙")
+                        || $0.contains(" GB") || $0.contains(" MB")
+                }
+                let descLines = titleLines.filter { !metaLines.contains($0) }
+                let playIcon = UIImageView(image: UIImage(systemName: "play.circle.fill",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 30)))
+                playIcon.tintColor = UIColor(red: 0.25, green: 0.85, blue: 0.4, alpha: 1)
+                playIcon.setContentHuggingPriority(.required, for: .horizontal)
+                let headLabel = makeLabel(headline, size: 16, weight: .bold)
+                headLabel.numberOfLines = 2
+                headLabel.lineBreakMode = .byTruncatingTail
+                let headRow = UIStackView(arrangedSubviews: [playIcon, headLabel])
+                headRow.axis = .horizontal; headRow.spacing = 10; headRow.alignment = .center
+                var cardSubviews: [UIView] = [headRow]
+                if !descLines.isEmpty {
+                    let d = makeLabel(descLines.joined(separator: "\n"), size: 13,
+                                      color: Theme.secondary)
+                    d.numberOfLines = 4; d.lineBreakMode = .byTruncatingTail
+                    cardSubviews.append(d)
+                }
+                let metaText = metaLines.joined(separator: "  ")
+                if !metaText.isEmpty {
+                    let m = makeLabel(metaText, size: 13, color: Theme.secondary)
+                    m.numberOfLines = 2; m.lineBreakMode = .byTruncatingTail
+                    cardSubviews.append(m)
+                } else {
+                    let m = makeLabel(stream.kindText, size: 12, color: Theme.secondary)
+                    cardSubviews.append(m)
+                }
+                let textStack = UIStackView(arrangedSubviews: cardSubviews)
+                textStack.axis = .vertical; textStack.spacing = 6
                 textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
                 let card = UIView()
                 card.backgroundColor = Theme.card
-                card.layer.cornerRadius = 8
+                card.layer.cornerRadius = 14
                 textStack.translatesAutoresizingMaskIntoConstraints = false
                 card.addSubview(textStack)
                 NSLayoutConstraint.activate([
-                    textStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
-                    textStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-                    textStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
-                    textStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10)
+                    textStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
+                    textStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+                    textStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -52),
+                    textStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14)
                 ])
                 let tapButton = UIButton(type: .custom)
                 tapButton.translatesAutoresizingMaskIntoConstraints = false
@@ -1772,19 +1816,19 @@ final class DetailViewController: UIViewController {
                 if let urlString = stream.url, let dlURL = URL(string: urlString),
                    ["http", "https"].contains(dlURL.scheme?.lowercased() ?? ""),
                    !urlString.contains(".m3u8") {
-                    let row = UIStackView(arrangedSubviews: [card])
-                    row.axis = .horizontal; row.spacing = 8; row.alignment = .top
                     let dl = UIButton(type: .system)
-                    dl.setTitle("↓  Download", for: .normal)
-                    dl.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
-                    dl.setTitleColor(.white, for: .normal)
-                    dl.backgroundColor = Theme.accent
-                    dl.layer.cornerRadius = 9
-                    dl.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
-                    dl.widthAnchor.constraint(equalToConstant: 112).isActive = true
-                    dl.setContentHuggingPriority(.required, for: .horizontal)
-                    dl.setContentCompressionResistancePriority(.required, for: .horizontal)
+                    dl.setImage(UIImage(systemName: "arrow.down.circle.fill",
+                        withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
+                    dl.tintColor = Theme.accent
                     dl.accessibilityLabel = "Download for offline viewing"
+                    dl.translatesAutoresizingMaskIntoConstraints = false
+                    card.addSubview(dl)
+                    NSLayoutConstraint.activate([
+                        dl.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+                        dl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+                        dl.widthAnchor.constraint(equalToConstant: 36),
+                        dl.heightAnchor.constraint(equalToConstant: 36)
+                    ])
                     let name = self.item.name + (self.selectedEpisode.map { " - \($0.label)" } ?? "")
                     dl.addAction(UIAction { [weak self] _ in
                         DownloadManager.shared.start(url: dlURL, name: name)
@@ -1794,11 +1838,8 @@ final class DetailViewController: UIViewController {
                         a.addAction(UIAlertAction(title: "OK", style: .default))
                         self?.present(a, animated: true)
                     }, for: .touchUpInside)
-                    row.addArrangedSubview(dl)
-                    self.sourcesStack.addArrangedSubview(row)
-                } else {
-                    self.sourcesStack.addArrangedSubview(card)
                 }
+                self.sourcesStack.addArrangedSubview(card)
             }
         }
     }
