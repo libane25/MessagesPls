@@ -1,0 +1,288 @@
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+
+import '../api.dart';
+import '../store.dart';
+import '../widgets.dart';
+import 'detail.dart';
+import 'player.dart';
+
+class LibraryScreen extends StatelessWidget {
+  const LibraryScreen({super.key});
+
+  Future<void> _playLocalFile(BuildContext context) async {
+    try {
+      final file = await FilePicker.pickFile();
+      final path = file?.path;
+      if (path == null || !context.mounted) return;
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) =>
+              PlayerScreen(url: path, title: path.split('/').last),
+        ),
+      );
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open that file')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      extendBodyBehindAppBar: true,
+      appBar: glassAppBar(context, 'Library'),
+      body: AnimatedBuilder(
+        animation: Store.instance,
+        builder: (context, _) {
+          final store = Store.instance;
+          return ListView(
+            padding: EdgeInsets.fromLTRB(
+                0, MediaQuery.of(context).padding.top + 84, 0, 120),
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 18),
+                child: Row(children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () => _playLocalFile(context),
+                      icon: const Icon(Icons.folder_open_outlined),
+                      label: const Text('Play local file'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Glass(
+                      radius: 999,
+                      child: TextButton.icon(
+                        onPressed: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => const ProvidersScreen()),
+                        ),
+                        icon: const Icon(Icons.extension_outlined,
+                            color: Colors.white),
+                        label: Text('Providers (${store.providers.length})',
+                            style: const TextStyle(color: Colors.white)),
+                      ),
+                    ),
+                  ),
+                ]),
+              ),
+              if (store.myList.isEmpty && store.history.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(top: 80),
+                  child: EmptyState(
+                    icon: Icons.bookmark_border,
+                    title: 'Your library is empty',
+                    message:
+                        'Titles you save to My List and watch will show up here.',
+                  ),
+                ),
+              SectionRow(
+                title: 'My List',
+                items: store.myList,
+                onTap: (m) => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => DetailScreen(item: m)),
+                ),
+              ),
+              SectionRow(
+                title: 'Recently Viewed',
+                items: store.history,
+                onTap: (m) => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => DetailScreen(item: m)),
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(18, 28, 18, 10),
+                child: Text('Settings',
+                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 18),
+                child: Card(
+                  child: Column(children: [
+                    ListTile(
+                      leading: const Icon(Icons.extension_outlined),
+                      title: const Text('Stream providers'),
+                      subtitle:
+                          Text('${store.providers.length} add-on(s) installed'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => const ProvidersScreen()),
+                      ),
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.history),
+                      title: const Text('Clear viewing history'),
+                      onTap: () async {
+                        await store.clearHistory();
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('History cleared')));
+                      },
+                    ),
+                    const ListTile(
+                      leading: Icon(Icons.info_outline),
+                      title: Text('CineFinder for Android'),
+                      subtitle: Text(
+                          'Version 1.0.0 · Catalogue by Cinemeta · '
+                          'Streams come from providers you add.'),
+                    ),
+                  ]),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Providers: add/remove Stremio add-on manifest URLs, one-tap official.
+class ProvidersScreen extends StatefulWidget {
+  const ProvidersScreen({super.key});
+
+  @override
+  State<ProvidersScreen> createState() => _ProvidersScreenState();
+}
+
+class _ProvidersScreenState extends State<ProvidersScreen> {
+  final _controller = TextEditingController();
+  bool _busy = false;
+
+  static const _official = [
+    ('WatchHub', 'https://watchhub.strem.io/manifest.json',
+        'Official Stremio add-on: where to watch legally'),
+    ('OpenSubtitles v3', 'https://opensubtitles-v3.strem.io/manifest.json',
+        'Official subtitles add-on'),
+  ];
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _add(String url) async {
+    if (url.trim().isEmpty || _busy) return;
+    setState(() => _busy = true);
+    try {
+      final provider = await Api.fetchProvider(url);
+      await Store.instance.addProvider(provider);
+      _controller.clear();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${provider.name} added')));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Could not load that add-on manifest: $e')));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      extendBodyBehindAppBar: true,
+      appBar: glassAppBar(context, 'Providers'),
+      body: AnimatedBuilder(
+        animation: Store.instance,
+        builder: (context, _) {
+          final providers = Store.instance.providers;
+          return ListView(
+            padding: EdgeInsets.fromLTRB(
+                18, MediaQuery.of(context).padding.top + 84, 18, 60),
+            children: [
+              Text(
+                'CineFinder ships with no stream sources. Add your own '
+                'Stremio add-on providers by manifest URL — direct URL '
+                'streams play and download in-app.',
+                style: TextStyle(color: Colors.white.withValues(alpha: 0.7)),
+              ),
+              const SizedBox(height: 16),
+              Row(children: [
+                Expanded(
+                  child: TextField(
+                    controller: _controller,
+                    keyboardType: TextInputType.url,
+                    decoration: const InputDecoration(
+                      hintText: 'https://…/manifest.json',
+                      prefixIcon: Icon(Icons.link),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                FilledButton(
+                  onPressed: _busy ? null : () => _add(_controller.text),
+                  child: _busy
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Text('Add'),
+                ),
+              ]),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(2, 26, 2, 10),
+                child: Text('One-tap official',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+              ),
+              for (final (name, url, desc) in _official)
+                Card(
+                  margin: const EdgeInsets.symmetric(vertical: 4),
+                  child: ListTile(
+                    leading: const Icon(Icons.verified_outlined, color: kAccent),
+                    title: Text(name),
+                    subtitle: Text(desc),
+                    trailing: providers.any((p) => p.manifestUrl == url)
+                        ? const Icon(Icons.check_circle, color: Color(0xFF16A34A))
+                        : FilledButton(
+                            onPressed: _busy ? null : () => _add(url),
+                            child: const Text('Add'),
+                          ),
+                  ),
+                ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(2, 26, 2, 10),
+                child: Text('Installed',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+              ),
+              if (providers.isEmpty)
+                Text('No providers installed yet.',
+                    style: TextStyle(color: Colors.white.withValues(alpha: 0.6)))
+              else
+                for (final p in providers)
+                  Card(
+                    margin: const EdgeInsets.symmetric(vertical: 4),
+                    child: ListTile(
+                      leading: const Icon(Icons.extension_outlined),
+                      title: Text(p.name),
+                      subtitle: Text(
+                        '${p.resources.join(', ')}\n${p.manifestUrl}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      isThreeLine: true,
+                      trailing: IconButton(
+                        icon: const Icon(Icons.delete_outline),
+                        onPressed: () => Store.instance.removeProvider(p),
+                      ),
+                    ),
+                  ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}

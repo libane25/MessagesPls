@@ -1,0 +1,8 @@
+.dart_tool/
+.flutter-plugins-dependencies
+build/
+assets/icon.png
+assets/icon_foreground.png
+android/local.properties
+android/app/src/main/res/mipmap-*/ic_launcher.png
+android/app/src/main/res/drawable-*/ic_launcher_foreground.png
