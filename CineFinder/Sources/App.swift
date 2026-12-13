@@ -1211,12 +1211,12 @@ final class DetailViewController: UIViewController {
         } else if let ext = stream.externalUrl, let url = URL(string: ext),
                   url.scheme?.lowercased() == "https" {
             present(SFSafariViewController(url: url), animated: true)
+        } else if let hash = stream.infoHash, !hash.isEmpty {
+            TorrentPlaybackManager.shared.downloadAndPlay(infoHash: hash, from: self)
         } else {
-            let reason = stream.infoHash != nil
-                ? "This is a torrent stream, which CineFinder does not play."
-                : (stream.ytId != nil
-                    ? "This is a YouTube stream, which CineFinder does not play."
-                    : "This stream format is not supported.")
+            let reason = stream.ytId != nil
+                ? "This is a YouTube stream, which CineFinder does not play."
+                : "This stream format is not supported."
             let alert = UIAlertController(title: "Unsupported stream", message: reason, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "OK", style: .default))
             present(alert, animated: true)
