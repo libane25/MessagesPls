@@ -1,0 +1,962 @@
+import UIKit
+import AVKit
+import UniformTypeIdentifiers
+
+// MARK: - Playback progress / resume
+
+struct ProgressEntry: Codable {
+    let key: String
+    var title: String
+    var seconds: Double
+    var duration: Double
+    var updated: Date
+}
+
+final class ProgressStore {
+    static let shared = ProgressStore()
+    private let defaultsKey = "CineFinder.progress"
+    var entries: [ProgressEntry] {
+        get {
+            guard let d = UserDefaults.standard.data(forKey: defaultsKey),
+                  let v = try? JSONDecoder().decode([ProgressEntry].self, from: d) else { return [] }
+            return v.sorted { $0.updated > $1.updated }
+        }
+        set {
+            if let d = try? JSONEncoder().encode(newValue) {
+                UserDefaults.standard.set(d, forKey: defaultsKey)
+            }
+        }
+    }
+    func save(key: String, title: String, seconds: Double, duration: Double) {
+        guard seconds > 5, duration > 0, seconds < duration - 20 else {
+            if duration > 0, seconds >= duration - 20 { remove(key: key) }
+            return
+        }
+        var list = entries.filter { $0.key != key }
+        list.insert(ProgressEntry(key: key, title: title, seconds: seconds,
+                                  duration: duration, updated: Date()), at: 0)
+        entries = Array(list.prefix(50))
+    }
+    func position(for key: String) -> Double? { entries.first { $0.key == key }?.seconds }
+    func remove(key: String) { entries = entries.filter { $0.key != key } }
+}
+
+// MARK: - Subtitle cues (overlay)
+
+struct SubtitleCue { let start: Double; let end: Double; let text: String }
+
+final class SubtitleStore {
+    static let shared = SubtitleStore()
+    var cues: [SubtitleCue] = []
+    var label: String?
+    func text(at seconds: Double) -> String? {
+        cues.first { seconds >= $0.start && seconds <= $0.end }?.text
+    }
+}
+
+func parseSRT(_ content: String) -> [SubtitleCue] {
+    func time(_ s: String) -> Double {
+        let parts = s.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: ",", with: ".").split(separator: ":")
+        guard parts.count == 3, let h = Double(parts[0]),
+              let m = Double(parts[1]), let sec = Double(parts[2]) else { return 0 }
+        return h * 3600 + m * 60 + sec
+    }
+    var cues: [SubtitleCue] = []
+    let blocks = content.replacingOccurrences(of: "\r\n", with: "\n")
+        .components(separatedBy: "\n\n")
+    for block in blocks {
+        let lines = block.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard let idx = lines.firstIndex(where: { $0.contains("-->") }) else { continue }
+        let times = lines[idx].components(separatedBy: "-->")
+        guard times.count == 2 else { continue }
+        let text = lines[(idx + 1)...].joined(separator: "\n")
+            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty {
+            cues.append(SubtitleCue(start: time(times[0]), end: time(times[1]), text: text))
+        }
+    }
+    return cues
+}
+
+// MARK: - Player presenter (resume + subtitle overlay)
+
+enum PlayerPresenter {
+    private static var observer: Any?
+    private static var observedPlayer: AVPlayer?
+
+    static func play(url: URL, title: String, from presenter: UIViewController,
+                     resumeKey: String? = nil) {
+        let player = AVPlayer(url: url)
+        let vc = AVPlayerViewController()
+        vc.player = player
+        vc.title = title
+        let key = resumeKey ?? url.absoluteString
+        if let pos = ProgressStore.shared.position(for: key), pos > 10 {
+            player.seek(to: CMTime(seconds: pos, preferredTimescale: 600))
+        }
+        // Subtitle overlay
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.textAlignment = .center
+        label.textColor = .white
+        label.font = .systemFont(ofSize: 17, weight: .semibold)
+        label.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        label.layer.cornerRadius = 6
+        label.clipsToBounds = true
+        label.translatesAutoresizingMaskIntoConstraints = false
+        if let overlay = vc.contentOverlayView {
+            overlay.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: overlay.leadingAnchor, constant: 24),
+                label.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -24),
+                label.bottomAnchor.constraint(equalTo: overlay.bottomAnchor, constant: -56)
+            ])
+        }
+        if let old = observer, let oldPlayer = observedPlayer {
+            oldPlayer.removeTimeObserver(old)
+        }
+        observedPlayer = player
+        observer = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 1, preferredTimescale: 2), queue: .main) { time in
+            let seconds = time.seconds
+            if seconds.isFinite {
+                label.text = SubtitleStore.shared.text(at: seconds)
+                label.isHidden = (label.text ?? "").isEmpty
+                if let item = player.currentItem {
+                    let dur = item.duration.seconds
+                    if dur.isFinite, dur > 0 {
+                        ProgressStore.shared.save(key: key, title: title,
+                                                  seconds: seconds, duration: dur)
+                    }
+                }
+            }
+        }
+        presenter.present(vc, animated: true) { player.play() }
+    }
+}
+
+// MARK: - Local files & downloads storage
+
+enum FileStore {
+    static var documents: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+    static func folder(_ name: String) -> URL {
+        let url = documents.appendingPathComponent(name, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+    static func files(in name: String) -> [URL] {
+        let contents = (try? FileManager.default.contentsOfDirectory(
+            at: folder(name), includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        return contents.filter { !$0.hasDirectoryPath }
+            .sorted { $0.lastPathComponent.lowercased() < $1.lastPathComponent.lowercased() }
+    }
+    static func sizeText(_ url: URL) -> String {
+        let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+    static let playableExtensions: Set<String> = ["mp4", "mov", "m4v", "m3u8"]
+}
+
+final class DownloadManager: NSObject, URLSessionDownloadDelegate {
+    static let shared = DownloadManager()
+    private var session: URLSession!
+    private var names: [Int: String] = [:]
+    var progress: [String: Double] = [:]   // filename -> 0...1
+    private override init() {
+        super.init()
+        session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+    }
+    func start(url: URL, name: String) {
+        var fileName = name.replacingOccurrences(of: "/", with: "-")
+        if (fileName as NSString).pathExtension.isEmpty {
+            let ext = url.pathExtension.isEmpty ? "mp4" : url.pathExtension
+            fileName += ".\(ext)"
+        }
+        progress[fileName] = 0
+        let task = session.downloadTask(with: url)
+        names[task.taskIdentifier] = fileName
+        task.resume()
+        NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
+    }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        guard let name = names[downloadTask.taskIdentifier],
+              totalBytesExpectedToWrite > 0 else { return }
+        DispatchQueue.main.async {
+            self.progress[name] = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+            NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
+        }
+    }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        guard let name = names[downloadTask.taskIdentifier] else { return }
+        let dest = FileStore.folder("Downloads").appendingPathComponent(name)
+        try? FileManager.default.removeItem(at: dest)
+        try? FileManager.default.moveItem(at: location, to: dest)
+        DispatchQueue.main.async {
+            self.progress[name] = nil
+            NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
+        }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didCompleteWithError error: Error?) {
+        guard error != nil, let name = names[task.taskIdentifier] else { return }
+        DispatchQueue.main.async {
+            self.progress[name] = nil
+            NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
+        }
+    }
+}
+
+extension Notification.Name {
+    static let cineDownloadsChanged = Notification.Name("CineFinder.downloadsChanged")
+}
+
+// MARK: - M3U playlists / Live TV
+
+struct Channel: Codable, Equatable {
+    let name: String
+    let url: String
+    let logo: String?
+    let group: String?
+}
+
+struct Playlist: Codable, Equatable {
+    let id: String
+    var name: String
+    var sourceURL: String?
+    var channels: [Channel]
+}
+
+final class PlaylistStore {
+    static let shared = PlaylistStore()
+    private var fileURL: URL { FileStore.folder("Playlists").appendingPathComponent("playlists.json") }
+    var playlists: [Playlist] {
+        get {
+            guard let data = try? Data(contentsOf: fileURL),
+                  let v = try? JSONDecoder().decode([Playlist].self, from: data) else { return [] }
+            return v
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                try? data.write(to: fileURL, options: .atomic)
+            }
+        }
+    }
+    func add(_ p: Playlist) { playlists = playlists.filter { $0.id != p.id } + [p] }
+    func remove(id: String) { playlists = playlists.filter { $0.id != id } }
+}
+
+func parseM3U(_ content: String) -> [Channel] {
+    var channels: [Channel] = []
+    var pendingName: String?
+    var pendingLogo: String?
+    var pendingGroup: String?
+    func attr(_ key: String, in line: String) -> String? {
+        guard let r = line.range(of: "\(key)=\"") else { return nil }
+        let rest = line[r.upperBound...]
+        guard let end = rest.firstIndex(of: "\"") else { return nil }
+        let v = String(rest[..<end])
+        return v.isEmpty ? nil : v
+    }
+    for rawLine in content.components(separatedBy: .newlines) {
+        let line = rawLine.trimmingCharacters(in: .whitespaces)
+        if line.hasPrefix("#EXTINF") {
+            pendingLogo = attr("tvg-logo", in: line)
+            pendingGroup = attr("group-title", in: line)
+            if let comma = line.lastIndex(of: ",") {
+                pendingName = String(line[line.index(after: comma)...])
+                    .trimmingCharacters(in: .whitespaces)
+            } else {
+                pendingName = attr("tvg-name", in: line)
+            }
+        } else if !line.isEmpty, !line.hasPrefix("#") {
+            let name = (pendingName?.isEmpty == false) ? pendingName! : line
+            channels.append(Channel(name: name, url: line, logo: pendingLogo, group: pendingGroup))
+            pendingName = nil; pendingLogo = nil; pendingGroup = nil
+            if channels.count >= 20000 { break }
+        }
+    }
+    return channels
+}
+
+final class LiveViewController: UITableViewController, UIDocumentPickerDelegate {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.background
+        tableView.backgroundColor = Theme.background
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            barButtonSystemItem: .add, target: self, action: #selector(addTapped))
+    }
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated); tableView.reloadData()
+    }
+    override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int {
+        max(PlaylistStore.shared.playlists.count, 1)
+    }
+    override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        let cell = t.dequeueReusableCell(withIdentifier: "cell")
+            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "cell")
+        cell.backgroundColor = Theme.background
+        let list = PlaylistStore.shared.playlists
+        if list.isEmpty {
+            cell.textLabel?.text = "No playlists yet. Tap + to add your own M3U playlist URL or file."
+            cell.textLabel?.numberOfLines = 0
+            cell.textLabel?.textColor = Theme.secondary
+            cell.detailTextLabel?.text = nil
+            cell.accessoryType = .none
+        } else {
+            let p = list[ip.row]
+            cell.textLabel?.text = p.name
+            cell.textLabel?.textColor = .white
+            cell.detailTextLabel?.text = "\(p.channels.count) channels"
+            cell.detailTextLabel?.textColor = Theme.secondary
+            cell.accessoryType = .disclosureIndicator
+        }
+        return cell
+    }
+    override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
+        let list = PlaylistStore.shared.playlists
+        guard ip.row < list.count else { return }
+        navigationController?.pushViewController(
+            ChannelListViewController(playlist: list[ip.row]), animated: true)
+    }
+    override func tableView(_ t: UITableView,
+                            commit style: UITableViewCell.EditingStyle, forRowAt ip: IndexPath) {
+        let list = PlaylistStore.shared.playlists
+        guard style == .delete, ip.row < list.count else { return }
+        PlaylistStore.shared.remove(id: list[ip.row].id)
+        t.reloadData()
+    }
+    @objc private func addTapped() {
+        let sheet = UIAlertController(title: "Add M3U Playlist", message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "From URL", style: .default) { [weak self] _ in
+            self?.addFromURL()
+        })
+        sheet.addAction(UIAlertAction(title: "Import .m3u File", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            let types: [UTType] = [UTType(filenameExtension: "m3u") ?? .text,
+                                   UTType(filenameExtension: "m3u8") ?? .text, .text]
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+            picker.delegate = self
+            self.present(picker, animated: true)
+        })
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItem
+        present(sheet, animated: true)
+    }
+    private func addFromURL() {
+        let alert = UIAlertController(title: "Playlist URL",
+            message: "Paste the M3U playlist URL you are authorized to use.", preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "Name (optional)" }
+        alert.addTextField {
+            $0.placeholder = "https://…/playlist.m3u"
+            $0.keyboardType = .URL; $0.autocapitalizationType = .none
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Add", style: .default) { [weak self] _ in
+            guard let self = self,
+                  let text = alert.textFields?[1].text?.trimmingCharacters(in: .whitespaces),
+                  let url = URL(string: text) else { return }
+            let name = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespaces)
+            self.fetchPlaylist(url: url, name: (name?.isEmpty == false) ? name! : (url.host ?? "Playlist"))
+        })
+        present(alert, animated: true)
+    }
+    private func fetchPlaylist(url: URL, name: String) {
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.center = view.center; spinner.startAnimating(); view.addSubview(spinner)
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                let channels = parseM3U(text)
+                DispatchQueue.main.async {
+                    spinner.removeFromSuperview()
+                    guard let self = self else { return }
+                    if channels.isEmpty {
+                        self.showAlert("No channels found in that playlist.")
+                    } else {
+                        PlaylistStore.shared.add(Playlist(
+                            id: UUID().uuidString, name: name,
+                            sourceURL: url.absoluteString, channels: channels))
+                        self.tableView.reloadData()
+                    }
+                }
+            }
+        }.resume()
+    }
+    func documentPicker(_ controller: UIDocumentPickerViewController,
+                        didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first,
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let channels = parseM3U(text)
+            DispatchQueue.main.async {
+                if channels.isEmpty {
+                    self.showAlert("No channels found in that file.")
+                } else {
+                    PlaylistStore.shared.add(Playlist(
+                        id: UUID().uuidString,
+                        name: url.deletingPathExtension().lastPathComponent,
+                        sourceURL: nil, channels: channels))
+                    self.tableView.reloadData()
+                }
+            }
+        }
+    }
+    func showAlert(_ message: String) {
+        let a = UIAlertController(title: "CineFinder", message: message, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "OK", style: .default))
+        present(a, animated: true)
+    }
+}
+
+final class ChannelListViewController: UITableViewController, UISearchResultsUpdating {
+    private let playlist: Playlist
+    private var filtered: [Channel]
+    init(playlist: Playlist) {
+        self.playlist = playlist
+        self.filtered = playlist.channels
+        super.init(style: .plain)
+        title = playlist.name
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.background
+        tableView.backgroundColor = Theme.background
+        let search = UISearchController(searchResultsController: nil)
+        search.searchResultsUpdater = self
+        search.obscuresBackgroundDuringPresentation = false
+        search.searchBar.placeholder = "Search \(playlist.channels.count) channels"
+        navigationItem.searchController = search
+        navigationItem.hidesSearchBarWhenScrolling = false
+    }
+    func updateSearchResults(for searchController: UISearchController) {
+        let q = (searchController.searchBar.text ?? "").lowercased()
+        filtered = q.isEmpty ? playlist.channels : playlist.channels.filter {
+            $0.name.lowercased().contains(q) || ($0.group ?? "").lowercased().contains(q)
+        }
+        tableView.reloadData()
+    }
+    override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int { filtered.count }
+    override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        let cell = t.dequeueReusableCell(withIdentifier: "cell")
+            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "cell")
+        cell.backgroundColor = Theme.background
+        let ch = filtered[ip.row]
+        cell.textLabel?.text = ch.name
+        cell.textLabel?.textColor = .white
+        cell.detailTextLabel?.text = ch.group
+        cell.detailTextLabel?.textColor = Theme.secondary
+        cell.imageView?.image = UIImage(systemName: "tv")
+        cell.imageView?.tintColor = Theme.accent
+        if let logo = ch.logo, let url = URL(string: logo) {
+            URLSession.shared.dataTask(with: url) { data, _, _ in
+                guard let data = data, let img = UIImage(data: data) else { return }
+                DispatchQueue.main.async {
+                    if cell.textLabel?.text == ch.name { cell.imageView?.image = img }
+                }
+            }.resume()
+        }
+        return cell
+    }
+    override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
+        let ch = filtered[ip.row]
+        guard let url = URL(string: ch.url) else { return }
+        PlayerPresenter.play(url: url, title: ch.name, from: self, resumeKey: "live:\(ch.url)")
+    }
+}
+
+// MARK: - Generic remote list (Jellyfin / Plex / Trakt)
+
+struct RemoteItem {
+    let title: String
+    let subtitle: String?
+    let posterURL: String?
+    let streamURL: URL?
+    let mediaItem: MediaItem?
+}
+
+final class RemoteListViewController: UITableViewController {
+    private var items: [RemoteItem] = []
+    private let loader: (@escaping ([RemoteItem]) -> Void) -> Void
+    init(title: String, loader: @escaping (@escaping ([RemoteItem]) -> Void) -> Void) {
+        self.loader = loader
+        super.init(style: .plain)
+        self.title = title
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.background
+        tableView.backgroundColor = Theme.background
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.center = view.center; spinner.startAnimating(); view.addSubview(spinner)
+        loader { [weak self] result in
+            spinner.removeFromSuperview()
+            self?.items = result
+            self?.tableView.reloadData()
+        }
+    }
+    override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int {
+        max(items.count, 1)
+    }
+    override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        let cell = t.dequeueReusableCell(withIdentifier: "cell")
+            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "cell")
+        cell.backgroundColor = Theme.background
+        if items.isEmpty {
+            cell.textLabel?.text = "Nothing found. Check server settings in Library → Settings."
+            cell.textLabel?.numberOfLines = 0
+            cell.textLabel?.textColor = Theme.secondary
+            cell.detailTextLabel?.text = nil
+        } else {
+            let item = items[ip.row]
+            cell.textLabel?.text = item.title
+            cell.textLabel?.textColor = .white
+            cell.detailTextLabel?.text = item.subtitle
+            cell.detailTextLabel?.textColor = Theme.secondary
+            cell.accessoryType = .disclosureIndicator
+            cell.imageView?.image = UIImage(systemName: "film")
+            cell.imageView?.tintColor = Theme.accent
+            if let poster = item.posterURL, let url = URL(string: poster) {
+                URLSession.shared.dataTask(with: url) { data, _, _ in
+                    guard let data = data, let img = UIImage(data: data) else { return }
+                    DispatchQueue.main.async {
+                        if cell.textLabel?.text == item.title { cell.imageView?.image = img }
+                    }
+                }.resume()
+            }
+        }
+        return cell
+    }
+    override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
+        guard ip.row < items.count else { return }
+        let item = items[ip.row]
+        if let url = item.streamURL {
+            PlayerPresenter.play(url: url, title: item.title, from: self)
+        } else if let media = item.mediaItem {
+            navigationController?.pushViewController(DetailViewController(item: media), animated: true)
+        }
+    }
+}
+
+// MARK: - Server settings + clients (Jellyfin / Plex / Trakt)
+
+enum ServerSettings {
+    static func get(_ key: String) -> String {
+        UserDefaults.standard.string(forKey: "CineFinder.\(key)") ?? ""
+    }
+    static func set(_ key: String, _ value: String) {
+        UserDefaults.standard.set(value, forKey: "CineFinder.\(key)")
+    }
+    static func base(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespaces)
+        while s.hasSuffix("/") { s.removeLast() }
+        return s
+    }
+}
+
+func fetchJSON(_ request: URLRequest, completion: @escaping (Any?) -> Void) {
+    URLSession.shared.dataTask(with: request) { data, _, _ in
+        let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) }
+        DispatchQueue.main.async { completion(obj) }
+    }.resume()
+}
+
+enum JellyfinClient {
+    static func load(completion: @escaping ([RemoteItem]) -> Void) {
+        let base = ServerSettings.base(ServerSettings.get("jellyfinURL"))
+        let key = ServerSettings.get("jellyfinKey")
+        guard !base.isEmpty, !key.isEmpty,
+              let url = URL(string: "\(base)/Items?Recursive=true&IncludeItemTypes=Movie,Episode&SortBy=SortName&Fields=ProductionYear,CommunityRating&api_key=\(key)")
+        else { completion([]); return }
+        var req = URLRequest(url: url)
+        req.setValue(key, forHTTPHeaderField: "X-Emby-Token")
+        fetchJSON(req) { obj in
+            let items = (obj as? [String: Any])?["Items"] as? [[String: Any]] ?? []
+            completion(items.compactMap { item in
+                guard let id = item["Id"] as? String,
+                      let name = item["Name"] as? String else { return nil }
+                let year = item["ProductionYear"] as? Int
+                return RemoteItem(
+                    title: name,
+                    subtitle: year.map { String($0) },
+                    posterURL: "\(base)/Items/\(id)/Images/Primary?api_key=\(key)",
+                    streamURL: URL(string: "\(base)/Videos/\(id)/stream?static=true&api_key=\(key)"),
+                    mediaItem: nil)
+            })
+        }
+    }
+}
+
+enum PlexClient {
+    static func load(completion: @escaping ([RemoteItem]) -> Void) {
+        let base = ServerSettings.base(ServerSettings.get("plexURL"))
+        let token = ServerSettings.get("plexToken")
+        guard !base.isEmpty, !token.isEmpty,
+              let sectionsURL = URL(string: "\(base)/library/sections?X-Plex-Token=\(token)")
+        else { completion([]); return }
+        var req = URLRequest(url: sectionsURL)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        fetchJSON(req) { obj in
+            let dirs = ((obj as? [String: Any])?["MediaContainer"] as? [String: Any])?["Directory"]
+                as? [[String: Any]] ?? []
+            let keys = dirs.compactMap { $0["key"] as? String }
+            guard !keys.isEmpty else { completion([]); return }
+            let group = DispatchGroup()
+            let lock = NSLock()
+            var all: [RemoteItem] = []
+            for sectionKey in keys {
+                guard let url = URL(string: "\(base)/library/sections/\(sectionKey)/all?X-Plex-Token=\(token)")
+                else { continue }
+                group.enter()
+                var r = URLRequest(url: url)
+                r.setValue("application/json", forHTTPHeaderField: "Accept")
+                fetchJSON(r) { sectionObj in
+                    let metadata = ((sectionObj as? [String: Any])?["MediaContainer"]
+                        as? [String: Any])?["Metadata"] as? [[String: Any]] ?? []
+                    let mapped: [RemoteItem] = metadata.compactMap { item in
+                        guard let title = item["title"] as? String else { return nil }
+                        let media = (item["Media"] as? [[String: Any]])?.first
+                        let part = (media?["Part"] as? [[String: Any]])?.first
+                        let partKey = part?["key"] as? String
+                        let thumb = item["thumb"] as? String
+                        let year = item["year"] as? Int
+                        return RemoteItem(
+                            title: title,
+                            subtitle: year.map { String($0) },
+                            posterURL: thumb.map { "\(base)\($0)?X-Plex-Token=\(token)" },
+                            streamURL: partKey.flatMap { URL(string: "\(base)\($0)?X-Plex-Token=\(token)") },
+                            mediaItem: nil)
+                    }
+                    lock.lock(); all.append(contentsOf: mapped); lock.unlock()
+                    group.leave()
+                }
+            }
+            group.notify(queue: .main) { completion(all) }
+        }
+    }
+}
+
+enum TraktClient {
+    static func loadWatchlist(completion: @escaping ([RemoteItem]) -> Void) {
+        let clientID = ServerSettings.get("traktClientID")
+        let username = ServerSettings.get("traktUsername")
+        guard !clientID.isEmpty, !username.isEmpty,
+              let url = URL(string: "https://api.trakt.tv/users/\(username)/watchlist/movies")
+        else { completion([]); return }
+        var req = URLRequest(url: url)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("2", forHTTPHeaderField: "trakt-api-version")
+        req.setValue(clientID, forHTTPHeaderField: "trakt-api-key")
+        fetchJSON(req) { obj in
+            let list = obj as? [[String: Any]] ?? []
+            completion(list.compactMap { entry in
+                guard let movie = entry["movie"] as? [String: Any],
+                      let title = movie["title"] as? String else { return nil }
+                let ids = movie["ids"] as? [String: Any]
+                let imdb = ids?["imdb"] as? String
+                let year = movie["year"] as? Int
+                var media: MediaItem?
+                if let imdb = imdb, !imdb.isEmpty,
+                   let data = try? JSONSerialization.data(withJSONObject: [
+                       "id": imdb, "type": "movie", "name": title,
+                       "year": year.map { String($0) } ?? "",
+                       "poster": "https://images.metahub.space/poster/small/\(imdb)/img"
+                   ]) {
+                    media = try? JSONDecoder().decode(MediaItem.self, from: data)
+                }
+                return RemoteItem(title: title, subtitle: year.map { String($0) },
+                                  posterURL: imdb.map {
+                                      "https://images.metahub.space/poster/small/\($0)/img" },
+                                  streamURL: nil, mediaItem: media)
+            })
+        }
+    }
+}
+
+final class SettingsViewController: UITableViewController {
+    private let fields: [(section: String, rows: [(key: String, label: String, placeholder: String, secure: Bool)])] = [
+        ("Jellyfin", [("jellyfinURL", "Server URL", "http://192.168.1.10:8096", false),
+                      ("jellyfinKey", "API Key", "Jellyfin API key", true)]),
+        ("Plex", [("plexURL", "Server URL", "http://192.168.1.10:32400", false),
+                  ("plexToken", "X-Plex-Token", "Plex token", true)]),
+        ("Trakt (read-only watchlist)", [("traktClientID", "Client ID", "Your Trakt app client ID", false),
+                                         ("traktUsername", "Username", "Trakt username", false)]),
+        ("About", [])
+    ]
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Settings"
+        view.backgroundColor = Theme.background
+        tableView.backgroundColor = Theme.background
+    }
+    override func numberOfSections(in t: UITableView) -> Int { fields.count }
+    override func tableView(_ t: UITableView, titleForHeaderInSection s: Int) -> String? {
+        fields[s].section
+    }
+    override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int {
+        fields[s].rows.isEmpty ? 1 : fields[s].rows.count
+    }
+    override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        let cell = t.dequeueReusableCell(withIdentifier: "cell")
+            ?? UITableViewCell(style: .value1, reuseIdentifier: "cell")
+        cell.backgroundColor = Theme.background
+        let rows = fields[ip.section].rows
+        if rows.isEmpty {
+            cell.textLabel?.text = "CineFinder — catalogue via Cinemeta. Providers, playlists and servers are ones you add yourself. Credentials are stored on this device only."
+            cell.textLabel?.numberOfLines = 0
+            cell.textLabel?.textColor = Theme.secondary
+            cell.detailTextLabel?.text = nil
+            cell.accessoryType = .none
+        } else {
+            let row = rows[ip.row]
+            cell.textLabel?.text = row.label
+            cell.textLabel?.textColor = .white
+            let value = ServerSettings.get(row.key)
+            cell.detailTextLabel?.text = value.isEmpty ? "Not set"
+                : (row.secure ? "••••••••" : value)
+            cell.detailTextLabel?.textColor = Theme.secondary
+            cell.accessoryType = .disclosureIndicator
+        }
+        return cell
+    }
+    override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
+        let rows = fields[ip.section].rows
+        guard ip.row < rows.count else { return }
+        let row = rows[ip.row]
+        let alert = UIAlertController(title: row.label, message: nil, preferredStyle: .alert)
+        alert.addTextField {
+            $0.placeholder = row.placeholder
+            $0.text = ServerSettings.get(row.key)
+            $0.autocapitalizationType = .none
+            $0.isSecureTextEntry = row.secure
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self] _ in
+            ServerSettings.set(row.key,
+                alert.textFields?.first?.text?.trimmingCharacters(in: .whitespaces) ?? "")
+            self?.tableView.reloadData()
+        })
+        present(alert, animated: true)
+    }
+}
+
+// MARK: - Expanded Library
+
+final class Library2ViewController: UITableViewController, UIDocumentPickerDelegate {
+    private enum Section: Int, CaseIterable {
+        case continueWatching, favorites, history, local, downloads, servers
+        var title: String {
+            switch self {
+            case .continueWatching: return "Continue Watching"
+            case .favorites: return "Favorites"
+            case .history: return "Watch History"
+            case .local: return "Local Files"
+            case .downloads: return "Downloads"
+            case .servers: return "My Servers & Trakt"
+            }
+        }
+    }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.background
+        tableView.backgroundColor = Theme.background
+        navigationItem.rightBarButtonItems = [
+            UIBarButtonItem(image: UIImage(systemName: "gearshape"), style: .plain,
+                            target: self, action: #selector(settingsTapped)),
+            UIBarButtonItem(image: UIImage(systemName: "folder.badge.plus"), style: .plain,
+                            target: self, action: #selector(importTapped))
+        ]
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(reload), name: .cineDownloadsChanged, object: nil)
+    }
+    @objc private func reload() { tableView.reloadData() }
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated); tableView.reloadData()
+    }
+    @objc private func settingsTapped() {
+        navigationController?.pushViewController(SettingsViewController(), animated: true)
+    }
+    @objc private func importTapped() {
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.movie, .video, .mpeg4Movie, .quickTimeMovie], asCopy: true)
+        picker.delegate = self
+        picker.allowsMultipleSelection = true
+        present(picker, animated: true)
+    }
+    func documentPicker(_ controller: UIDocumentPickerViewController,
+                        didPickDocumentsAt urls: [URL]) {
+        for url in urls {
+            let dest = FileStore.folder("Local").appendingPathComponent(url.lastPathComponent)
+            try? FileManager.default.removeItem(at: dest)
+            try? FileManager.default.copyItem(at: url, to: dest)
+        }
+        tableView.reloadData()
+    }
+    override func numberOfSections(in t: UITableView) -> Int { Section.allCases.count }
+    override func tableView(_ t: UITableView, titleForHeaderInSection s: Int) -> String? {
+        Section(rawValue: s)?.title
+    }
+    override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int {
+        switch Section(rawValue: s) {
+        case .continueWatching: return max(ProgressStore.shared.entries.count, 1)
+        case .favorites: return max(LibraryStore.shared.favorites.count, 1)
+        case .history: return max(LibraryStore.shared.history.count, 1)
+        case .local: return max(FileStore.files(in: "Local").count, 1)
+        case .downloads:
+            return max(FileStore.files(in: "Downloads").count
+                       + DownloadManager.shared.progress.count, 1)
+        case .servers: return 3
+        case .none: return 0
+        }
+    }
+    override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        let cell = t.dequeueReusableCell(withIdentifier: "cell")
+            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "cell")
+        cell.backgroundColor = Theme.background
+        cell.textLabel?.textColor = .white
+        cell.detailTextLabel?.textColor = Theme.secondary
+        cell.imageView?.image = nil
+        cell.accessoryType = .none
+        func empty(_ text: String) {
+            cell.textLabel?.text = text
+            cell.textLabel?.textColor = Theme.secondary
+            cell.textLabel?.numberOfLines = 0
+            cell.detailTextLabel?.text = nil
+        }
+        switch Section(rawValue: ip.section) {
+        case .continueWatching:
+            let list = ProgressStore.shared.entries
+            if list.isEmpty { empty("Playback you pause will resume from here.") }
+            else {
+                let e = list[ip.row]
+                cell.textLabel?.text = e.title
+                let pct = e.duration > 0 ? Int(e.seconds / e.duration * 100) : 0
+                cell.detailTextLabel?.text = "\(pct)% watched · \(Int(e.seconds / 60)) min in"
+                cell.accessoryType = .disclosureIndicator
+            }
+        case .favorites, .history:
+            let list = ip.section == Section.favorites.rawValue
+                ? LibraryStore.shared.favorites : LibraryStore.shared.history
+            if list.isEmpty {
+                empty(ip.section == Section.favorites.rawValue
+                      ? "No favorites yet — tap the heart on a title."
+                      : "Titles you open will appear here.")
+            } else {
+                let item = list[ip.row]
+                cell.textLabel?.text = item.name
+                cell.detailTextLabel?.text = [item.yearText,
+                    item.ratingText.map { "★ \($0)" }].compactMap { $0 }.joined(separator: " · ")
+                cell.accessoryType = .disclosureIndicator
+                if let poster = item.poster, let url = URL(string: poster) {
+                    cell.imageView?.image = UIImage(systemName: "film")
+                    URLSession.shared.dataTask(with: url) { data, _, _ in
+                        guard let data = data, let img = UIImage(data: data) else { return }
+                        DispatchQueue.main.async {
+                            if cell.textLabel?.text == item.name { cell.imageView?.image = img }
+                        }
+                    }.resume()
+                }
+            }
+        case .local, .downloads:
+            let folder = ip.section == Section.local.rawValue ? "Local" : "Downloads"
+            let files = FileStore.files(in: folder)
+            let active = folder == "Downloads"
+                ? DownloadManager.shared.progress.sorted { $0.key < $1.key } : []
+            if ip.row < active.count {
+                cell.textLabel?.text = active[ip.row].key
+                cell.detailTextLabel?.text = "Downloading… \(Int(active[ip.row].value * 100))%"
+            } else if files.isEmpty && active.isEmpty {
+                empty(folder == "Local"
+                      ? "Tap the folder icon to import MP4/MOV files. (MKV is not supported by the built-in player.)"
+                      : "Downloaded direct-link streams will appear here for offline play.")
+            } else if ip.row - active.count < files.count {
+                let file = files[ip.row - active.count]
+                cell.textLabel?.text = file.lastPathComponent
+                cell.detailTextLabel?.text = FileStore.sizeText(file)
+                cell.accessoryType = .disclosureIndicator
+            }
+        case .servers:
+            let rows = [("Jellyfin", "Browse your Jellyfin library"),
+                        ("Plex", "Browse your Plex library"),
+                        ("Trakt Watchlist", "Your Trakt movie watchlist")]
+            cell.textLabel?.text = rows[ip.row].0
+            cell.detailTextLabel?.text = rows[ip.row].1
+            cell.accessoryType = .disclosureIndicator
+        case .none:
+            break
+        }
+        return cell
+    }
+    override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
+        switch Section(rawValue: ip.section) {
+        case .continueWatching:
+            let list = ProgressStore.shared.entries
+            guard ip.row < list.count else { return }
+            let e = list[ip.row]
+            if let url = URL(string: e.key), url.scheme != nil {
+                PlayerPresenter.play(url: url, title: e.title, from: self, resumeKey: e.key)
+            }
+        case .favorites, .history:
+            let list = ip.section == Section.favorites.rawValue
+                ? LibraryStore.shared.favorites : LibraryStore.shared.history
+            guard ip.row < list.count else { return }
+            navigationController?.pushViewController(
+                DetailViewController(item: list[ip.row]), animated: true)
+        case .local, .downloads:
+            let folder = ip.section == Section.local.rawValue ? "Local" : "Downloads"
+            let files = FileStore.files(in: folder)
+            let activeCount = folder == "Downloads" ? DownloadManager.shared.progress.count : 0
+            let idx = ip.row - activeCount
+            guard idx >= 0, idx < files.count else { return }
+            let file = files[idx]
+            if FileStore.playableExtensions.contains(file.pathExtension.lowercased()) {
+                PlayerPresenter.play(url: file, title: file.lastPathComponent, from: self)
+            } else {
+                let a = UIAlertController(title: "Unsupported format",
+                    message: "The built-in player supports MP4/MOV/M4V/HLS. MKV files can't be played in this version.",
+                    preferredStyle: .alert)
+                a.addAction(UIAlertAction(title: "OK", style: .default))
+                present(a, animated: true)
+            }
+        case .servers:
+            let vc: RemoteListViewController
+            switch ip.row {
+            case 0: vc = RemoteListViewController(title: "Jellyfin") { JellyfinClient.load(completion: $0) }
+            case 1: vc = RemoteListViewController(title: "Plex") { PlexClient.load(completion: $0) }
+            default: vc = RemoteListViewController(title: "Trakt Watchlist") { TraktClient.loadWatchlist(completion: $0) }
+            }
+            navigationController?.pushViewController(vc, animated: true)
+        case .none:
+            break
+        }
+    }
+    override func tableView(_ t: UITableView,
+                            commit style: UITableViewCell.EditingStyle, forRowAt ip: IndexPath) {
+        guard style == .delete else { return }
+        switch Section(rawValue: ip.section) {
+        case .continueWatching:
+            let list = ProgressStore.shared.entries
+            if ip.row < list.count { ProgressStore.shared.remove(key: list[ip.row].key) }
+        case .local, .downloads:
+            let folder = ip.section == Section.local.rawValue ? "Local" : "Downloads"
+            let files = FileStore.files(in: folder)
+            let activeCount = folder == "Downloads" ? DownloadManager.shared.progress.count : 0
+            let idx = ip.row - activeCount
+            if idx >= 0, idx < files.count {
+                try? FileManager.default.removeItem(at: files[idx])
+            }
+        default:
+            return
+        }
+        t.reloadData()
+    }
+}
