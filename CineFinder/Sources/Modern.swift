@@ -920,7 +920,7 @@ final class VLCPlayerViewController: UIViewController {
             let seconds = Double(p.time.intValue) / 1000.0
             let dur = Double(p.media?.length.intValue ?? 0) / 1000.0
             if dur > 0 {
-                if !self.isSeeking { self.seekSlider.value = p.position }
+                if !self.isSeeking { self.seekSlider.value = Float(p.position) }
                 self.timeLabel.text = "\(self.fmt(seconds)) / \(self.fmt(dur))"
                 ProgressStore.shared.save(key: self.resumeKey, title: self.titleText,
                                           seconds: seconds, duration: dur)
@@ -942,7 +942,7 @@ final class VLCPlayerViewController: UIViewController {
     }
     @objc private func sliderChanged() { isSeeking = true }
     @objc private func sliderEnded() {
-        mediaPlayer?.position = seekSlider.value
+        mediaPlayer?.position = Double(seekSlider.value)
         isSeeking = false
     }
     private var panStartValue: Float = 0
