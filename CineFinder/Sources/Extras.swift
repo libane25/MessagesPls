@@ -179,6 +179,55 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
         set { UserDefaults.standard.set(newValue, forKey: "CineFinder.downloadError") }
     }
     private let namesKey = "CineFinder.downloadNames"
+    static func errorDetail(_ error: Error) -> String {
+        let ns = error as NSError
+        var text = "\(ns.localizedDescription) [\(ns.domain) \(ns.code)]"
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
+            text += " Underlying: \(underlying.localizedDescription) [\(underlying.domain) \(underlying.code)]"
+        }
+        return text
+    }
+    static func freeBytes() -> Int64? {
+        let values = try? FileStore.documents.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return values?.volumeAvailableCapacityForImportantUsage
+    }
+    static func freeText() -> String {
+        guard let free = freeBytes() else { return "unknown" }
+        return ByteCountFormatter.string(fromByteCount: free, countStyle: .file)
+    }
+    /// Move stray video files (Documents root / Local) into Downloads so
+    /// finished downloads from earlier bugs reappear in the tab.
+    func recoverOrphans() {
+        let fm = FileManager.default
+        let downloads = FileStore.folder("Downloads")
+        for dir in [FileStore.documents] {
+            let items = (try? fm.contentsOfDirectory(
+                at: dir, includingPropertiesForKeys: [.fileSizeKey, .isDirectoryKey])) ?? []
+            for item in items {
+                let values = try? item.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
+                guard values?.isDirectory != true,
+                      FileStore.playableExtensions.contains(item.pathExtension.lowercased()),
+                      (values?.fileSize ?? 0) > 1_000_000 else { continue }
+                if dir == FileStore.documents,
+                   ["Downloads", "Local", "Playlists"].contains(item.lastPathComponent) { continue }
+                var dest = downloads.appendingPathComponent(item.lastPathComponent)
+                if fm.fileExists(atPath: dest.path) {
+                    let base = (item.lastPathComponent as NSString).deletingPathExtension
+                    let ext = item.pathExtension
+                    var n = 2
+                    repeat {
+                        dest = downloads.appendingPathComponent("\(base) (\(n)).\(ext)")
+                        n += 1
+                    } while fm.fileExists(atPath: dest.path)
+                }
+                if (try? fm.moveItem(at: item, to: dest)) != nil {
+                    NSLog("CineFinder recovered orphan download: %@", dest.path)
+                }
+            }
+        }
+        NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
+    }
     private func persistNames() {
         UserDefaults.standard.set(
             Dictionary(uniqueKeysWithValues: names.map { (String($0.key), $0.value) }),
@@ -211,6 +260,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
                 NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
             }
         }
+        DispatchQueue.global(qos: .utility).async { [weak self] in self?.recoverOrphans() }
     }
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         DispatchQueue.main.async { [weak self] in
@@ -231,6 +281,9 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
             fileName += ".\(ext)"
         }
         lastError = nil
+        if let free = Self.freeBytes(), free < 200_000_000 {
+            lastError = "Low storage: only \(Self.freeText()) free. \(fileName) may not save. Free up space, then retry."
+        }
         progress[fileName] = 0
         bytes[fileName] = (0, -1)
         let task = session.downloadTask(with: url)
@@ -246,6 +299,10 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
                     totalBytesExpectedToWrite: Int64) {
         guard let name = names[downloadTask.taskIdentifier] else { return }
+        if totalBytesExpectedToWrite > 0, let free = Self.freeBytes(),
+           totalBytesExpectedToWrite - totalBytesWritten > free {
+            lastError = "Not enough space for \(name): needs \(ByteCountFormatter.string(fromByteCount: totalBytesExpectedToWrite, countStyle: .file)), only \(Self.freeText()) free."
+        }
         let now = Date()
         if let last = lastPost[name], now.timeIntervalSince(last) < 0.5,
            totalBytesExpectedToWrite <= 0 || totalBytesWritten < totalBytesExpectedToWrite {
@@ -271,28 +328,67 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
             ?? downloadTask.originalRequest?.url?.lastPathComponent
             ?? "Download \(downloadTask.taskIdentifier).mp4"
         names[downloadTask.taskIdentifier] = nil; persistNames()
-        // Unique destination: never delete an existing completed file
-        // just because a new download has the same name.
-        let folder = FileStore.folder("Downloads")
-        var dest = folder.appendingPathComponent(name)
-        if FileManager.default.fileExists(atPath: dest.path) {
-            let base = (name as NSString).deletingPathExtension
-            let ext = (name as NSString).pathExtension
-            var n = 2
-            repeat {
-                dest = folder.appendingPathComponent(
-                    ext.isEmpty ? "\(base) (\(n))" : "\(base) (\(n)).\(ext)")
-                n += 1
-            } while FileManager.default.fileExists(atPath: dest.path)
-        }
-        do {
-            try FileManager.default.moveItem(at: location, to: dest)
-        } catch {
-            do {  // retry as copy before giving up
-                try FileManager.default.copyItem(at: location, to: dest)
-            } catch {
-                lastError = "Could not save \(name): \(error.localizedDescription)"
+        let fm = FileManager.default
+        let tempSize = (try? location.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard fm.fileExists(atPath: location.path), tempSize > 0 else {
+            lastError = "Could not save \(name): downloaded temp file missing or empty (\(tempSize) bytes) at \(location.path). Free space: \(Self.freeText())."
+            DispatchQueue.main.async {
+                self.progress[name] = nil; self.bytes[name] = nil; self.lastPost[name] = nil
+                NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
             }
+            return
+        }
+        func uniqueDest(in folder: URL) -> URL {
+            var dest = folder.appendingPathComponent(name)
+            if fm.fileExists(atPath: dest.path) {
+                let base = (name as NSString).deletingPathExtension
+                let ext = (name as NSString).pathExtension
+                var n = 2
+                repeat {
+                    dest = folder.appendingPathComponent(
+                        ext.isEmpty ? "\(base) (\(n))" : "\(base) (\(n)).\(ext)")
+                    n += 1
+                } while fm.fileExists(atPath: dest.path)
+            }
+            return dest
+        }
+        let downloads = FileStore.folder("Downloads")
+        try? fm.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let writable = fm.isWritableFile(atPath: downloads.path)
+        var errors: [String] = []
+        var saved: URL?
+        // Attempts: move to Downloads, copy to Downloads, move/copy to
+        // Documents root, copy via tmp staging then Documents.
+        let attempts: [(String, () throws -> URL)] = [
+            ("move→Downloads", { let d = uniqueDest(in: downloads); try fm.moveItem(at: location, to: d); return d }),
+            ("copy→Downloads", { let d = uniqueDest(in: downloads); try fm.copyItem(at: location, to: d); return d }),
+            ("move→Documents", { let d = uniqueDest(in: FileStore.documents); try fm.moveItem(at: location, to: d); return d }),
+            ("copy→Documents", { let d = uniqueDest(in: FileStore.documents); try fm.copyItem(at: location, to: d); return d }),
+            ("tmp→Documents", {
+                let staged = fm.temporaryDirectory.appendingPathComponent(name)
+                try? fm.removeItem(at: staged)
+                try fm.copyItem(at: location, to: staged)
+                let d = uniqueDest(in: downloads)
+                try fm.moveItem(at: staged, to: d)
+                return d
+            })
+        ]
+        for (label, attempt) in attempts {
+            if saved != nil { break }
+            // Source may have been moved by a partially-successful attempt.
+            guard fm.fileExists(atPath: location.path) || label.hasPrefix("tmp") else { continue }
+            do { saved = try attempt() }
+            catch { errors.append("\(label): \(Self.errorDetail(error))") }
+        }
+        if let saved = saved {
+            try? fm.setAttributes([.protectionKey: FileProtectionType.none],
+                                  ofItemAtPath: saved.path)
+            NSLog("CineFinder download saved: %@ (%lld bytes)", saved.path, Int64(tempSize))
+            if saved.deletingLastPathComponent() != downloads {
+                recoverOrphans()
+            }
+        } else {
+            lastError = "Could not save \(name) (\(ByteCountFormatter.string(fromByteCount: Int64(tempSize), countStyle: .file))). Downloads writable: \(writable). Free space: \(Self.freeText()). Attempts: " + errors.joined(separator: " | ")
         }
         DispatchQueue.main.async {
             self.progress[name] = nil; self.bytes[name] = nil; self.lastPost[name] = nil
@@ -305,7 +401,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
         let name = names[task.taskIdentifier] ?? task.taskDescription ?? "Download"
         names[task.taskIdentifier] = nil; persistNames()
         if (error as NSError).code != NSURLErrorCancelled {
-            lastError = "\(name) failed: \(error.localizedDescription)"
+            lastError = "\(name) failed: \(Self.errorDetail(error)) Free space: \(Self.freeText())."
         }
         DispatchQueue.main.async {
             self.progress[name] = nil; self.bytes[name] = nil; self.lastPost[name] = nil
@@ -1049,7 +1145,10 @@ final class LibraryCell: UITableViewCell {
         subtitleLabel.text = nil
         accessoryType = .none
     }
-    func configure(title: String, subtitle: String?, poster: String?, titleColor: UIColor = .white) {
+    func configure(title: String, subtitle: String?, poster: String?, titleColor: UIColor = .white,
+                   multilineSubtitle: Bool = false) {
+        subtitleLabel.numberOfLines = multilineSubtitle ? 0 : 1
+        subtitleLabel.lineBreakMode = multilineSubtitle ? .byWordWrapping : .byTruncatingTail
         titleLabel.text = title
         titleLabel.textColor = titleColor
         subtitleLabel.text = subtitle
@@ -1332,7 +1431,9 @@ final class DownloadsViewController: UITableViewController {
         tableView.reloadSections(IndexSet(integersIn: 0..<Section.allCases.count), with: .none)
     }
     override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated); tableView.reloadData()
+        super.viewWillAppear(animated)
+        DispatchQueue.global(qos: .utility).async { DownloadManager.shared.recoverOrphans() }
+        tableView.reloadData()
     }
     private var active: [(key: String, value: Double)] {
         DownloadManager.shared.progress.sorted { $0.key < $1.key }
@@ -1348,7 +1449,7 @@ final class DownloadsViewController: UITableViewController {
             let size = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
             return "Downloaded · \(files.count) file\(files.count == 1 ? "" : "s") · \(size)"
         }
-        return section.title
+        return "Downloading · \(DownloadManager.freeText()) free"
     }
     override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int {
         switch Section(rawValue: s) {
@@ -1363,9 +1464,10 @@ final class DownloadsViewController: UITableViewController {
         case .active:
             if active.isEmpty {
                 if let err = DownloadManager.shared.lastError {
-                    cell.configure(title: "Last download problem",
+                    cell.configure(title: "Last download problem (tap for details)",
                                    subtitle: err, poster: nil,
-                                   titleColor: Theme.accent)
+                                   titleColor: Theme.accent, multilineSubtitle: true)
+                    cell.accessoryType = .disclosureIndicator
                 } else {
                     cell.configure(title: "No active downloads.",
                                    subtitle: "Downloads keep running in the background.",
@@ -1396,6 +1498,21 @@ final class DownloadsViewController: UITableViewController {
     }
     override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
         t.deselectRow(at: ip, animated: true)
+        if Section(rawValue: ip.section) == .active, active.isEmpty,
+           let err = DownloadManager.shared.lastError {
+            let a = UIAlertController(title: "Last download problem", message: err,
+                                      preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "Copy error", style: .default) { _ in
+                UIPasteboard.general.string = err
+            })
+            a.addAction(UIAlertAction(title: "Clear", style: .destructive) { [weak self] _ in
+                DownloadManager.shared.lastError = nil
+                self?.tableView.reloadData()
+            })
+            a.addAction(UIAlertAction(title: "OK", style: .cancel))
+            present(a, animated: true)
+            return
+        }
         guard Section(rawValue: ip.section) == .completed, ip.row < files.count else { return }
         let file = files[ip.row]
         if FileStore.playableExtensions.contains(file.pathExtension.lowercased()) {
