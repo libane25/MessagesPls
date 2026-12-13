@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>Media trim limit</string>
 			<key>footerText</key>
-			<string>A limit of 0 seconds matches the iMessage limit for SMS too — the original MessagesPls behaviour. Set a higher value for a custom limit in seconds. Changes apply to new trim sessions; restart Messages if needed.</string>
+			<string>A limit of 0 seconds matches the iMessage limit for SMS too — the original MessagesPls behaviour. Set a higher value for a custom limit in seconds.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -45,6 +45,148 @@
 			<integer>600</integer>
 			<key>showValue</key>
 			<true/>
+			<key>PostNotification</key>
+			<string>com.libane25.messageslt/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Conversation list</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.libane25.messageslt</string>
+			<key>key</key>
+			<string>snapBack</string>
+			<key>label</key>
+			<string>Snap back to list on background</string>
+			<key>PostNotification</key>
+			<string>com.libane25.messageslt/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.libane25.messageslt</string>
+			<key>key</key>
+			<string>snapBackAnimated</string>
+			<key>label</key>
+			<string>Animate snap back</string>
+			<key>PostNotification</key>
+			<string>com.libane25.messageslt/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Read state</string>
+			<key>footerText</key>
+			<string>Manual read stops opening a conversation from marking it read. Use Messages' own mark-as-unread (long-press a conversation) to set the unread dot.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.libane25.messageslt</string>
+			<key>key</key>
+			<string>manualRead</string>
+			<key>label</key>
+			<string>Manual read (don't auto-mark read)</string>
+			<key>PostNotification</key>
+			<string>com.libane25.messageslt/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.libane25.messageslt</string>
+			<key>key</key>
+			<string>markReadOnSend</string>
+			<key>label</key>
+			<string>Mark read when I send</string>
+			<key>PostNotification</key>
+			<string>com.libane25.messageslt/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.libane25.messageslt</string>
+			<key>key</key>
+			<string>autoReadGroupChats</string>
+			<key>label</key>
+			<string>Auto-read group chats</string>
+			<key>PostNotification</key>
+			<string>com.libane25.messageslt/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Privacy</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.libane25.messageslt</string>
+			<key>key</key>
+			<string>hideTyping</string>
+			<key>label</key>
+			<string>Hide typing indicator</string>
+			<key>PostNotification</key>
+			<string>com.libane25.messageslt/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Appearance</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSListItemsCell</string>
+			<key>default</key>
+			<string>default</string>
+			<key>defaults</key>
+			<string>com.libane25.messageslt</string>
+			<key>key</key>
+			<string>unreadColor</string>
+			<key>label</key>
+			<string>Unread indicator colour</string>
+			<key>validTitles</key>
+			<array>
+				<string>Default</string>
+				<string>Blue</string>
+				<string>Red</string>
+				<string>Green</string>
+				<string>Purple</string>
+				<string>Orange</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<string>default</string>
+				<string>blue</string>
+				<string>red</string>
+				<string>green</string>
+				<string>purple</string>
+				<string>orange</string>
+			</array>
 			<key>PostNotification</key>
 			<string>com.libane25.messageslt/prefsChanged</string>
 		</dict>
