@@ -4,12 +4,13 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'models.dart';
 
-enum DebridProvider { realDebrid, torBox, allDebrid }
+enum DebridProvider { realDebrid, torBox, premiumize, allDebrid }
 
 extension DebridProviderLabel on DebridProvider {
   String get label => switch (this) {
     DebridProvider.realDebrid => 'Real-Debrid',
     DebridProvider.torBox => 'TorBox',
+    DebridProvider.premiumize => 'Premiumize',
     DebridProvider.allDebrid => 'AllDebrid',
   };
 }
@@ -22,6 +23,7 @@ class DebridService {
   static const _names = {
     DebridProvider.realDebrid: 'debrid.rd.token',
     DebridProvider.torBox: 'debrid.torbox.token',
+    DebridProvider.premiumize: 'debrid.premiumize.token',
     DebridProvider.allDebrid: 'debrid.alldebrid.token',
   };
 
@@ -67,6 +69,7 @@ class DebridService {
     switch (p) {
       case DebridProvider.realDebrid: return _rd(key, magnet, stream);
       case DebridProvider.torBox: return _torbox(key, magnet, stream);
+      case DebridProvider.premiumize: return _premiumize(key, magnet, stream);
       case DebridProvider.allDebrid: return _alldebrid(key, magnet, stream);
     }
   }
@@ -166,6 +169,27 @@ class DebridService {
     final url = rawLink is Map ? (rawLink['url'] ?? rawLink['download']) : rawLink;
     if (url != null && url.toString().startsWith('http')) return url.toString();
     throw Exception('TorBox did not return a playable link.');
+  }
+
+  /// Premiumize resolves magnet sources directly and returns playable CDN links.
+  /// The API documents /api/transfer/directdl as supporting magnet URIs.
+  Future<String> _premiumize(String key, String magnet, StreamItem stream) async {
+    final response = await http.post(
+      Uri.parse('https://www.premiumize.me/api/transfer/directdl'),
+      headers: {'Authorization': 'Bearer ' + key},
+      body: {'src': magnet},
+    ).timeout(const Duration(seconds: 90));
+    final data = await _decode(response);
+    if (data['status'] == 'error') {
+      final message = data['message']?.toString();
+      final code = data['code']?.toString();
+      throw Exception(message ?? code ?? 'Premiumize could not resolve this torrent.');
+    }
+    final content = (data['content'] as List?) ?? [];
+    final chosen = _choose(content, stream);
+    final url = chosen?['link']?.toString();
+    if (url != null && url.startsWith('http')) return url;
+    throw Exception('Premiumize did not return a playable video link.');
   }
 
   Future<String> _alldebrid(String key, String magnet, StreamItem stream) async {
