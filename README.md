@@ -51,3 +51,6 @@ The original binary was supplied by the repository owner for analysis. This repo
 
 
 Build workflow: rootless development package on pushes to main. The current source is experimental and does not yet complete native Files-menu integration.
+
+
+Experimental Files attachment implementation is under active development.
