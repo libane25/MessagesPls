@@ -196,6 +196,8 @@ final class HeroPageCell: UICollectionViewCell {
     private let overview = makeLabel("", size: 14, color: UIColor(white: 0.85, alpha: 1))
     private let detailsButton = pillButton("Details", icon: "info.circle.fill", filled: true)
     private let sourcesButton = pillButton("Watch", icon: "play.fill", filled: false)
+    private let myListButton = pillButton("My List", icon: "plus", filled: false)
+    private var currentItem: MediaItem?
     override init(frame: CGRect) {
         super.init(frame: frame)
         backdrop.contentMode = .scaleAspectFill; backdrop.clipsToBounds = true
@@ -204,7 +206,7 @@ final class HeroPageCell: UICollectionViewCell {
                                           UIColor.black.withAlphaComponent(0.55),
                                           Theme.background])
         overview.numberOfLines = 3
-        let buttons = UIStackView(arrangedSubviews: [sourcesButton, detailsButton])
+        let buttons = UIStackView(arrangedSubviews: [sourcesButton, myListButton, detailsButton])
         buttons.axis = .horizontal; buttons.spacing = 10
         let stack = UIStackView(arrangedSubviews: [name, meta, overview, buttons])
         stack.axis = .vertical; stack.spacing = 8; stack.alignment = .leading
@@ -226,9 +228,20 @@ final class HeroPageCell: UICollectionViewCell {
         ])
         detailsButton.addAction(UIAction { [weak self] _ in self?.onDetails?() }, for: .touchUpInside)
         sourcesButton.addAction(UIAction { [weak self] _ in self?.onDetails?() }, for: .touchUpInside)
+        myListButton.addAction(UIAction { [weak self] _ in
+            guard let self = self, let item = self.currentItem else { return }
+            _ = LibraryStore.shared.toggleFavorite(item)
+            self.refreshMyList()
+        }, for: .touchUpInside)
     }
     required init?(coder: NSCoder) { fatalError() }
+    private func refreshMyList() {
+        let saved = currentItem.map { LibraryStore.shared.isFavorite($0) } ?? false
+        myListButton.setTitle(saved ? "✓ My List" : "My List", for: .normal)
+    }
     func configure(_ item: MediaItem) {
+        currentItem = item
+        refreshMyList()
         ImageLoader.shared.load(item.background ?? item.poster, into: backdrop)
         name.text = item.name
         var parts = [String]()
