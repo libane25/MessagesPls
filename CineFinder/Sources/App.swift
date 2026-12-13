@@ -12,32 +12,83 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         window.overrideUserInterfaceStyle = .dark
         window.tintColor = Theme.accent
         let tabs = UITabBarController()
-        tabs.viewControllers = [
-            nav(HomeViewController(), title: "Home", icon: "house.fill"),
-            nav(SearchViewController(), title: "Search", icon: "magnifyingglass"),
-            nav(LiveViewController(), title: "Live TV", icon: "tv.fill"),
-            nav(Library2ViewController(), title: "Library", icon: "heart.fill"),
-            nav(AddonManagerViewController(), title: "Providers", icon: "puzzlepiece.extension.fill")
-        ]
         tabs.tabBar.tintColor = Theme.accent
+        tabs.tabBar.isTranslucent = true
         window.rootViewController = tabs
         window.makeKeyAndVisible()
         self.window = window
+        CloudSync.pull()
+        rebuildTabs()
+        NotificationCenter.default.addObserver(
+            forName: .cineTabsChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.rebuildTabs()
+        }
+        EpisodeNotifier.checkFavorites()
+        if AppSettings.hasPIN {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                self?.presentPINLock()
+            }
+        }
         return true
+    }
+    func rebuildTabs() {
+        guard let tabs = window?.rootViewController as? UITabBarController else { return }
+        var controllers: [UIViewController] = [
+            nav(HomeViewController(), title: "Home", icon: "house.fill"),
+            nav(SearchViewController(), title: "Search", icon: "magnifyingglass")
+        ]
+        if !AppSettings.kidsMode {
+            controllers.append(nav(LiveViewController(), title: "Live TV", icon: "tv.fill"))
+        }
+        controllers.append(nav(Library2ViewController(), title: "Library", icon: "heart.fill"))
+        if !AppSettings.kidsMode {
+            controllers.append(nav(AddonManagerViewController(),
+                                   title: "Providers", icon: "puzzlepiece.extension.fill"))
+        }
+        tabs.viewControllers = controllers
+    }
+    private var pinPresented = false
+    func presentPINLock() {
+        guard AppSettings.hasPIN, !pinPresented,
+              let root = window?.rootViewController else { return }
+        pinPresented = true
+        let lock = PINLockViewController()
+        lock.modalPresentationStyle = .fullScreen
+        lock.isModalInPresentation = true
+        lock.onUnlock = { [weak self] in self?.pinPresented = false }
+        root.present(lock, animated: false)
+    }
+    func applicationDidEnterBackground(_ application: UIApplication) {
+        CloudSync.push()
+    }
+    func applicationWillEnterForeground(_ application: UIApplication) {
+        EpisodeNotifier.checkFavorites()
+        presentPINLock()
     }
     private func nav(_ vc: UIViewController, title: String, icon: String) -> UINavigationController {
         vc.title = title
         let n = UINavigationController(rootViewController: vc)
         n.tabBarItem = UITabBarItem(title: title, image: UIImage(systemName: icon), tag: 0)
         n.navigationBar.prefersLargeTitles = true
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithTransparentBackground()
+        appearance.backgroundColor = Theme.background.withAlphaComponent(0.72)
+        appearance.backgroundEffect = UIBlurEffect(style: .dark)
+        appearance.titleTextAttributes = [.foregroundColor: UIColor.white]
+        appearance.largeTitleTextAttributes = [.foregroundColor: UIColor.white]
+        n.navigationBar.standardAppearance = appearance
+        n.navigationBar.scrollEdgeAppearance = appearance
+        n.navigationBar.compactAppearance = appearance
+        n.navigationBar.tintColor = Theme.accent
         return n
     }
 }
 
 enum Theme {
-    static let background = UIColor(red: 0.05, green: 0.05, blue: 0.08, alpha: 1)
-    static let card = UIColor(red: 0.11, green: 0.11, blue: 0.16, alpha: 1)
-    static let accent = UIColor(red: 0.45, green: 0.35, blue: 1.0, alpha: 1)
+    static let background = UIColor(red: 0.03, green: 0.03, blue: 0.06, alpha: 1)
+    static let card = UIColor(red: 0.10, green: 0.10, blue: 0.15, alpha: 1)
+    static let accent = UIColor(red: 0.88, green: 0.16, blue: 0.28, alpha: 1)
+    static let accent2 = UIColor(red: 0.45, green: 0.35, blue: 1.0, alpha: 1)
     static let secondary = UIColor(white: 0.72, alpha: 1)
 }
 
@@ -400,19 +451,28 @@ final class LibraryStore {
     }
     private func save(_ items: [MediaItem], _ key: String) {
         if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
+        CloudSync.push()
     }
-    var favorites: [MediaItem] { load("CineFinder.favorites") }
-    var history: [MediaItem] { load("CineFinder.history") }
+    private var favKey: String {
+        let id = AppSettings.currentProfile.id
+        return id == "main" ? "CineFinder.favorites" : "CineFinder.favorites.\(id)"
+    }
+    private var histKey: String {
+        let id = AppSettings.currentProfile.id
+        return id == "main" ? "CineFinder.history" : "CineFinder.history.\(id)"
+    }
+    var favorites: [MediaItem] { load(favKey) }
+    var history: [MediaItem] { load(histKey) }
     func isFavorite(_ item: MediaItem) -> Bool { favorites.contains(item) }
     @discardableResult func toggleFavorite(_ item: MediaItem) -> Bool {
         var list = favorites
-        if let i = list.firstIndex(of: item) { list.remove(at: i); save(list, "CineFinder.favorites"); return false }
-        list.insert(item, at: 0); save(list, "CineFinder.favorites"); return true
+        if let i = list.firstIndex(of: item) { list.remove(at: i); save(list, favKey); return false }
+        list.insert(item, at: 0); save(list, favKey); return true
     }
     func recordHistory(_ item: MediaItem) {
         var list = history.filter { $0 != item }
         list.insert(item, at: 0)
-        save(Array(list.prefix(50)), "CineFinder.history")
+        save(Array(list.prefix(50)), histKey)
     }
 }
 
@@ -424,7 +484,7 @@ final class ImageLoader {
     func load(_ urlString: String?, into imageView: UIImageView) {
         imageView.image = nil
         imageView.backgroundColor = Theme.card
-        guard let s = urlString, let url = URL(string: s) else { return }
+        guard let s = upgradedImageURL(urlString), let url = URL(string: s) else { return }
         if let img = cache.object(forKey: s as NSString) { imageView.image = img; return }
         let token = s
         imageView.accessibilityIdentifier = token
@@ -432,7 +492,11 @@ final class ImageLoader {
             guard let data = data, let img = UIImage(data: data) else { return }
             self?.cache.setObject(img, forKey: s as NSString)
             DispatchQueue.main.async {
-                if imageView.accessibilityIdentifier == token { imageView.image = img }
+                if imageView.accessibilityIdentifier == token {
+                    UIView.transition(with: imageView, duration: 0.35,
+                                      options: .transitionCrossDissolve,
+                                      animations: { imageView.image = img })
+                }
             }
         }.resume()
     }
@@ -458,7 +522,11 @@ final class PosterCell: UICollectionViewCell {
         super.init(frame: frame)
         poster.contentMode = .scaleAspectFill
         poster.clipsToBounds = true
-        poster.layer.cornerRadius = 10
+        poster.layer.cornerRadius = 12
+        contentView.layer.shadowColor = UIColor.black.cgColor
+        contentView.layer.shadowOpacity = 0.45
+        contentView.layer.shadowRadius = 8
+        contentView.layer.shadowOffset = CGSize(width: 0, height: 4)
         poster.backgroundColor = Theme.card
         badge.backgroundColor = UIColor.black.withAlphaComponent(0.75)
         badge.textColor = UIColor(red: 1, green: 0.8, blue: 0.2, alpha: 1)
@@ -510,7 +578,7 @@ final class CarouselCell: UITableViewCell, UICollectionViewDataSource, UICollect
     private lazy var collection: UICollectionView = {
         let layout = UICollectionViewFlowLayout()
         layout.scrollDirection = .horizontal
-        layout.itemSize = CGSize(width: 118, height: 228)
+        layout.itemSize = CGSize(width: 132, height: 252)
         layout.minimumLineSpacing = 12
         layout.sectionInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
         let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
@@ -533,12 +601,15 @@ final class CarouselCell: UITableViewCell, UICollectionViewDataSource, UICollect
             collection.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 10),
             collection.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             collection.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            collection.heightAnchor.constraint(equalToConstant: 228),
+            collection.heightAnchor.constraint(equalToConstant: 252),
             collection.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6)
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
-    func configure(_ row: HomeRow) { heading.text = row.title; items = row.items; collection.reloadData(); collection.contentOffset = .zero }
+    func configure(_ row: HomeRow) {
+        heading.text = row.title + "  ›"
+        items = row.items; collection.reloadData(); collection.contentOffset = .zero
+    }
     func collectionView(_ cv: UICollectionView, numberOfItemsInSection s: Int) -> Int { items.count }
     func collectionView(_ cv: UICollectionView, cellForItemAt ip: IndexPath) -> UICollectionViewCell {
         let cell = cv.dequeueReusableCell(withReuseIdentifier: PosterCell.reuse, for: ip) as! PosterCell
@@ -557,6 +628,17 @@ final class HeroCell: UITableViewCell {
         backgroundColor = .clear; selectionStyle = .none
         backdrop.contentMode = .scaleAspectFill; backdrop.clipsToBounds = true
         backdrop.backgroundColor = Theme.card
+        let backdropShade = GradientView(colors: [UIColor.black.withAlphaComponent(0.0),
+                                                  UIColor.black.withAlphaComponent(0.45),
+                                                  Theme.background])
+        backdropShade.translatesAutoresizingMaskIntoConstraints = false
+        backdrop.addSubview(backdropShade)
+        NSLayoutConstraint.activate([
+            backdropShade.topAnchor.constraint(equalTo: backdrop.topAnchor),
+            backdropShade.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor),
+            backdropShade.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor),
+            backdropShade.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor)
+        ])
         let shade = UIView(); shade.backgroundColor = UIColor.black.withAlphaComponent(0.35)
         let stack = UIStackView(arrangedSubviews: [name, meta])
         stack.axis = .vertical; stack.spacing = 4
@@ -596,7 +678,8 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
     private let errorLabel = makeLabel("", size: 15, color: Theme.secondary)
     private let retry = UIButton(type: .system)
     private var rows: [HomeRow] = []
-    private var hero: MediaItem?
+    private var heroItems: [MediaItem] = []
+    private var showSkeleton = true
     private var loading = false
 
     override func viewDidLoad() {
@@ -605,7 +688,8 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         table.backgroundColor = Theme.background
         table.separatorStyle = .none
         table.dataSource = self; table.delegate = self
-        table.register(HeroCell.self, forCellReuseIdentifier: HeroCell.reuse)
+        table.register(HeroCarouselCell.self, forCellReuseIdentifier: HeroCarouselCell.reuse)
+        table.register(SkeletonCell.self, forCellReuseIdentifier: SkeletonCell.reuse)
         table.register(CarouselCell.self, forCellReuseIdentifier: CarouselCell.reuse)
         table.refreshControl = UIRefreshControl()
         table.refreshControl?.addTarget(self, action: #selector(load), for: .valueChanged)
@@ -683,33 +767,44 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
             if !comedy.isEmpty { newRows.append(HomeRow(title: "Comedy Movies", items: comedy)) }
             if !drama.isEmpty { newRows.append(HomeRow(title: "Drama Movies", items: drama)) }
             if newRows.isEmpty {
+                self.showSkeleton = false
+                self.table.reloadData()
                 self.errorLabel.text = "Could not load catalogue.\n\(firstError?.localizedDescription ?? "Check your connection.")"
                 self.errorLabel.isHidden = false; self.retry.isHidden = false
                 return
             }
             self.rows = newRows
-            self.hero = movies.first(where: { $0.background != nil }) ?? movies.first
+            self.showSkeleton = false
+            self.heroItems = Array(movies.filter { $0.background != nil }.prefix(5))
+            if self.heroItems.isEmpty { self.heroItems = Array(movies.prefix(5)) }
             self.rebuildLocalRows()
         }
     }
     private func open(_ item: MediaItem) {
         navigationController?.pushViewController(DetailViewController(item: item), animated: true)
     }
-    func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int { rows.count + (hero == nil ? 0 : 1) }
+    func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int {
+        if showSkeleton && rows.isEmpty { return 3 }
+        return rows.count + (heroItems.isEmpty ? 0 : 1)
+    }
     func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
-        if let hero = hero, ip.row == 0 {
-            let cell = t.dequeueReusableCell(withIdentifier: HeroCell.reuse, for: ip) as! HeroCell
-            cell.configure(hero); return cell
+        if showSkeleton && rows.isEmpty {
+            return t.dequeueReusableCell(withIdentifier: SkeletonCell.reuse, for: ip)
         }
-        let row = rows[ip.row - (hero == nil ? 0 : 1)]
+        if !heroItems.isEmpty, ip.row == 0 {
+            let cell = t.dequeueReusableCell(withIdentifier: HeroCarouselCell.reuse, for: ip)
+                as! HeroCarouselCell
+            cell.configure(heroItems)
+            cell.onSelect = { [weak self] in self?.open($0) }
+            return cell
+        }
+        let row = rows[ip.row - (heroItems.isEmpty ? 0 : 1)]
         let cell = t.dequeueReusableCell(withIdentifier: CarouselCell.reuse, for: ip) as! CarouselCell
         cell.configure(row)
         cell.onSelect = { [weak self] in self?.open($0) }
         return cell
     }
-    func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
-        if ip.row == 0, let hero = hero { open(hero) }
-    }
+    func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {}
 }
 
 // MARK: - Search
@@ -725,6 +820,8 @@ final class SearchViewController: UIViewController, UICollectionViewDataSource,
     private var loading = false
     private var canLoadMore = false
     private var debounce: DispatchWorkItem?
+    private let chipsScroll = UIScrollView()
+    private let chipsStack = UIStackView()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -740,14 +837,30 @@ final class SearchViewController: UIViewController, UICollectionViewDataSource,
         collection.dataSource = self; collection.delegate = self
         collection.register(PosterCell.self, forCellWithReuseIdentifier: PosterCell.reuse)
         status.textAlignment = .center
-        [searchBar, collection, status].forEach {
+        chipsScroll.showsHorizontalScrollIndicator = false
+        chipsStack.axis = .horizontal; chipsStack.spacing = 8
+        chipsStack.translatesAutoresizingMaskIntoConstraints = false
+        chipsScroll.addSubview(chipsStack)
+        NSLayoutConstraint.activate([
+            chipsStack.topAnchor.constraint(equalTo: chipsScroll.topAnchor),
+            chipsStack.leadingAnchor.constraint(equalTo: chipsScroll.leadingAnchor, constant: 16),
+            chipsStack.trailingAnchor.constraint(equalTo: chipsScroll.trailingAnchor, constant: -16),
+            chipsStack.bottomAnchor.constraint(equalTo: chipsScroll.bottomAnchor),
+            chipsStack.heightAnchor.constraint(equalTo: chipsScroll.heightAnchor)
+        ])
+        buildChips()
+        [searchBar, chipsScroll, collection, status].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0)
         }
         NSLayoutConstraint.activate([
             searchBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             searchBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             searchBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            collection.topAnchor.constraint(equalTo: searchBar.bottomAnchor),
+            chipsScroll.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 4),
+            chipsScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            chipsScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            chipsScroll.heightAnchor.constraint(equalToConstant: 40),
+            collection.topAnchor.constraint(equalTo: chipsScroll.bottomAnchor, constant: 4),
             collection.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             collection.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             collection.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -757,6 +870,29 @@ final class SearchViewController: UIViewController, UICollectionViewDataSource,
             status.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32)
         ])
     }
+    private func buildChips() {
+        chipsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let recent = UserDefaults.standard.stringArray(forKey: "CineFinder.recentSearches") ?? []
+        let trending = ["Dune", "Oppenheimer", "Breaking Bad", "The Batman",
+                        "Stranger Things", "John Wick", "Interstellar", "Wednesday"]
+        var seen = Set<String>()
+        for term in recent + trending where !seen.contains(term.lowercased()) {
+            seen.insert(term.lowercased())
+            let isRecent = recent.contains(term)
+            let chip = UIButton(type: .system)
+            chip.setTitle((isRecent ? "◷ " : "🔥 ") + term, for: .normal)
+            chip.setTitleColor(.white, for: .normal)
+            chip.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+            chip.backgroundColor = Theme.card
+            chip.layer.cornerRadius = 16
+            chip.contentEdgeInsets = UIEdgeInsets(top: 7, left: 14, bottom: 7, right: 14)
+            chip.addAction(UIAction { [weak self] _ in
+                self?.searchBar.text = term
+                self?.startSearch(term)
+            }, for: .touchUpInside)
+            chipsStack.addArrangedSubview(chip)
+        }
+    }
     func searchBar(_ bar: UISearchBar, textDidChange text: String) {
         debounce?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.startSearch(text) }
@@ -764,7 +900,16 @@ final class SearchViewController: UIViewController, UICollectionViewDataSource,
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
     }
     func searchBarSearchButtonClicked(_ bar: UISearchBar) {
-        bar.resignFirstResponder(); startSearch(bar.text ?? "")
+        bar.resignFirstResponder()
+        let text = (bar.text ?? "").trimmingCharacters(in: .whitespaces)
+        if text.count >= 2 {
+            var recent = UserDefaults.standard.stringArray(forKey: "CineFinder.recentSearches") ?? []
+            recent.removeAll { $0.lowercased() == text.lowercased() }
+            recent.insert(text, at: 0)
+            UserDefaults.standard.set(Array(recent.prefix(8)), forKey: "CineFinder.recentSearches")
+            buildChips()
+        }
+        startSearch(text)
     }
     private func startSearch(_ text: String) {
         query = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -899,6 +1044,9 @@ final class DetailViewController: UIViewController {
     private let subsStack = UIStackView()
     private let similarHeading = makeLabel("More Like This", size: 20, weight: .bold)
     private let similarStack = UIStackView()
+    private let castHeading = makeLabel("Cast", size: 20, weight: .bold)
+    private let castScroll = UIScrollView()
+    private let castStack = UIStackView()
     private var selectedEpisode: Episode?
 
     init(item: MediaItem) { self.item = item; super.init(nibName: nil, bundle: nil) }
@@ -914,16 +1062,36 @@ final class DetailViewController: UIViewController {
         backdrop.contentMode = .scaleAspectFill; backdrop.clipsToBounds = true
         backdrop.backgroundColor = Theme.card
         poster.contentMode = .scaleAspectFill; poster.clipsToBounds = true
-        poster.layer.cornerRadius = 10; poster.backgroundColor = Theme.card
+        poster.layer.cornerRadius = 12; poster.backgroundColor = Theme.card
+        poster.layer.borderWidth = 1
+        poster.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
         favButton.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
         favButton.addTarget(self, action: #selector(toggleFav), for: .touchUpInside)
         sourcesStack.axis = .vertical; sourcesStack.spacing = 8
         episodesStack.axis = .vertical; episodesStack.spacing = 6
         subsStack.axis = .vertical; subsStack.spacing = 6
         similarStack.axis = .vertical; similarStack.spacing = 6
-        trailerButton.setTitle("▶  Watch Trailer", for: .normal)
-        trailerButton.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
-        trailerButton.contentHorizontalAlignment = .leading
+        castScroll.showsHorizontalScrollIndicator = false
+        castStack.axis = .horizontal; castStack.spacing = 14
+        castStack.alignment = .top
+        castStack.translatesAutoresizingMaskIntoConstraints = false
+        castScroll.addSubview(castStack)
+        NSLayoutConstraint.activate([
+            castStack.topAnchor.constraint(equalTo: castScroll.topAnchor),
+            castStack.leadingAnchor.constraint(equalTo: castScroll.leadingAnchor),
+            castStack.trailingAnchor.constraint(equalTo: castScroll.trailingAnchor),
+            castStack.bottomAnchor.constraint(equalTo: castScroll.bottomAnchor),
+            castStack.heightAnchor.constraint(equalTo: castScroll.heightAnchor)
+        ])
+        castScroll.heightAnchor.constraint(equalToConstant: 96).isActive = true
+        trailerButton.setTitle("Trailer", for: .normal)
+        trailerButton.setImage(UIImage(systemName: "play.rectangle.fill"), for: .normal)
+        trailerButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .bold)
+        trailerButton.tintColor = .white
+        trailerButton.setTitleColor(.white, for: .normal)
+        trailerButton.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+        trailerButton.layer.cornerRadius = 12
+        trailerButton.contentEdgeInsets = UIEdgeInsets(top: 11, left: 18, bottom: 11, right: 18)
         trailerButton.addAction(UIAction { [weak self] _ in self?.openTrailer() }, for: .touchUpInside)
         stack.axis = .vertical; stack.spacing = 12
         stack.isLayoutMarginsRelativeArrangement = true
@@ -934,14 +1102,16 @@ final class DetailViewController: UIViewController {
         poster.widthAnchor.constraint(equalToConstant: 92).isActive = true
         poster.heightAnchor.constraint(equalToConstant: 138).isActive = true
 
+        let actionRow = UIStackView(arrangedSubviews: [favButton, trailerButton, UIView()])
+        actionRow.axis = .horizontal; actionRow.spacing = 10; actionRow.alignment = .center
         [backdrop, titleRow, metaLabel, genreLabel, descLabel, peopleLabel,
-         favButton, trailerButton, episodesHeading, episodesStack,
+         actionRow, castHeading, castScroll, episodesHeading, episodesStack,
          sourcesHeading, sourcesStack, subsHeading, subsStack,
          similarHeading, similarStack]
             .forEach { stack.addArrangedSubview($0) }
-        backdrop.heightAnchor.constraint(equalToConstant: 230).isActive = true
+        backdrop.heightAnchor.constraint(equalToConstant: 300).isActive = true
         // Backdrop spans edge to edge by offsetting stack margins visually via negative insets trick:
-        stack.setCustomSpacing(16, after: backdrop)
+        stack.setCustomSpacing(-46, after: backdrop)
 
         scroll.translatesAutoresizingMaskIntoConstraints = false
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -982,6 +1152,31 @@ final class DetailViewController: UIViewController {
         peopleLabel.text = people.joined(separator: "\n")
         updateFavButton()
         trailerButton.isHidden = (item.trailerId ?? "").isEmpty
+        castStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        castHeading.isHidden = item.cast.isEmpty
+        castScroll.isHidden = item.cast.isEmpty
+        for (index, person) in item.cast.prefix(12).enumerated() {
+            let avatar = UILabel()
+            let initials = person.split(separator: " ").prefix(2)
+                .compactMap { $0.first }.map { String($0) }.joined()
+            avatar.text = initials.isEmpty ? "?" : initials
+            avatar.textAlignment = .center
+            avatar.textColor = .white
+            avatar.font = .systemFont(ofSize: 18, weight: .bold)
+            avatar.backgroundColor = AppSettings.profileColors[index % AppSettings.profileColors.count]
+            avatar.layer.cornerRadius = 28
+            avatar.clipsToBounds = true
+            avatar.widthAnchor.constraint(equalToConstant: 56).isActive = true
+            avatar.heightAnchor.constraint(equalToConstant: 56).isActive = true
+            let nameLabel = makeLabel(person, size: 11, color: Theme.secondary)
+            nameLabel.textAlignment = .center
+            nameLabel.numberOfLines = 2
+            let personStack = UIStackView(arrangedSubviews: [avatar, nameLabel])
+            personStack.axis = .vertical; personStack.spacing = 6
+            personStack.alignment = .center
+            personStack.widthAnchor.constraint(equalToConstant: 72).isActive = true
+            castStack.addArrangedSubview(personStack)
+        }
         renderEpisodes()
     }
     private func openTrailer() {
@@ -1065,29 +1260,66 @@ final class DetailViewController: UIViewController {
             self.similarHeading.isHidden = similar.isEmpty
             self.similarStack.isHidden = similar.isEmpty
             self.similarStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            let scroll = UIScrollView()
+            scroll.showsHorizontalScrollIndicator = false
+            let rowStack = UIStackView()
+            rowStack.axis = .horizontal; rowStack.spacing = 12; rowStack.alignment = .top
+            rowStack.translatesAutoresizingMaskIntoConstraints = false
+            scroll.addSubview(rowStack)
+            NSLayoutConstraint.activate([
+                rowStack.topAnchor.constraint(equalTo: scroll.topAnchor),
+                rowStack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+                rowStack.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+                rowStack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+                rowStack.heightAnchor.constraint(equalTo: scroll.heightAnchor)
+            ])
+            scroll.heightAnchor.constraint(equalToConstant: 232).isActive = true
             for sim in similar {
-                let b = UIButton(type: .system)
-                let rating = sim.ratingText.map { "  ★ \($0)" } ?? ""
-                b.setTitle("\(sim.name)  \(sim.yearText ?? "")\(rating)", for: .normal)
-                b.setTitleColor(.white, for: .normal)
-                b.titleLabel?.font = .systemFont(ofSize: 15)
-                b.contentHorizontalAlignment = .leading
-                b.backgroundColor = Theme.card
-                b.layer.cornerRadius = 8
-                b.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
-                b.addAction(UIAction { [weak self] _ in
+                let posterView = UIImageView()
+                posterView.contentMode = .scaleAspectFill
+                posterView.clipsToBounds = true
+                posterView.layer.cornerRadius = 12
+                posterView.backgroundColor = Theme.card
+                posterView.widthAnchor.constraint(equalToConstant: 118).isActive = true
+                posterView.heightAnchor.constraint(equalToConstant: 177).isActive = true
+                ImageLoader.shared.load(sim.poster, into: posterView)
+                let simTitle = makeLabel(sim.name, size: 12, weight: .semibold)
+                simTitle.numberOfLines = 2
+                let rating = sim.ratingText.map { "★ \($0)" } ?? ""
+                let simMeta = makeLabel([sim.yearText ?? "", rating]
+                    .filter { !$0.isEmpty }.joined(separator: " · "),
+                    size: 11, color: Theme.secondary)
+                let card = UIStackView(arrangedSubviews: [posterView, simTitle, simMeta])
+                card.axis = .vertical; card.spacing = 4
+                card.widthAnchor.constraint(equalToConstant: 118).isActive = true
+                let tapButton = UIButton(type: .custom)
+                tapButton.translatesAutoresizingMaskIntoConstraints = false
+                card.addSubview(tapButton)
+                NSLayoutConstraint.activate([
+                    tapButton.topAnchor.constraint(equalTo: card.topAnchor),
+                    tapButton.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+                    tapButton.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+                    tapButton.bottomAnchor.constraint(equalTo: card.bottomAnchor)
+                ])
+                tapButton.addAction(UIAction { [weak self] _ in
                     self?.navigationController?.pushViewController(
                         DetailViewController(item: sim), animated: true)
-                }, for: .touchUpInside)
-                self.similarStack.addArrangedSubview(b)
+                })
+                rowStack.addArrangedSubview(card)
             }
+            self.similarStack.addArrangedSubview(scroll)
         }
     }
     private func updateFavButton() {
         let fav = LibraryStore.shared.isFavorite(item)
-        favButton.setTitle(fav ? "♥  Favorited" : "♡  Add to Favorites", for: .normal)
-        favButton.setTitleColor(fav ? .systemRed : Theme.accent, for: .normal)
-        favButton.contentHorizontalAlignment = .leading
+        favButton.setTitle(fav ? "Favorited" : "Favorite", for: .normal)
+        favButton.setImage(UIImage(systemName: fav ? "heart.fill" : "heart"), for: .normal)
+        favButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .bold)
+        favButton.tintColor = .white
+        favButton.setTitleColor(.white, for: .normal)
+        favButton.backgroundColor = fav ? Theme.accent : UIColor.white.withAlphaComponent(0.16)
+        favButton.layer.cornerRadius = 12
+        favButton.contentEdgeInsets = UIEdgeInsets(top: 11, left: 18, bottom: 11, right: 18)
     }
     @objc private func toggleFav() {
         LibraryStore.shared.toggleFavorite(item); updateFavButton()
@@ -1121,22 +1353,45 @@ final class DetailViewController: UIViewController {
                 currentSeason = ep.season
                 episodesStack.addArrangedSubview(makeLabel("Season \(ep.season ?? 0)", size: 16, weight: .bold, color: Theme.secondary))
             }
-            let b = UIButton(type: .system)
-            b.setTitle(ep.label, for: .normal)
-            b.setTitleColor(selectedEpisode?.id == ep.id ? Theme.accent : .white, for: .normal)
-            b.titleLabel?.font = .systemFont(ofSize: 15)
-            b.titleLabel?.numberOfLines = 2
-            b.contentHorizontalAlignment = .leading
-            b.backgroundColor = Theme.card
-            b.layer.cornerRadius = 8
-            b.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
-            b.addAction(UIAction { [weak self] _ in
+            let thumb = UIImageView()
+            thumb.contentMode = .scaleAspectFill
+            thumb.clipsToBounds = true
+            thumb.layer.cornerRadius = 8
+            thumb.backgroundColor = Theme.card
+            thumb.widthAnchor.constraint(equalToConstant: 112).isActive = true
+            thumb.heightAnchor.constraint(equalToConstant: 63).isActive = true
+            ImageLoader.shared.load(ep.thumbnail, into: thumb)
+            let epTitle = makeLabel(ep.label,
+                size: 15, weight: .semibold,
+                color: selectedEpisode?.id == ep.id ? Theme.accent : .white)
+            epTitle.numberOfLines = 2
+            let epDesc = makeLabel(ep.description ?? "", size: 12, color: Theme.secondary)
+            epDesc.numberOfLines = 2
+            epDesc.isHidden = (ep.description ?? "").isEmpty
+            let textStack = UIStackView(arrangedSubviews: [epTitle, epDesc])
+            textStack.axis = .vertical; textStack.spacing = 3
+            let row = UIStackView(arrangedSubviews: [thumb, textStack])
+            row.axis = .horizontal; row.spacing = 12; row.alignment = .center
+            row.backgroundColor = Theme.card
+            row.layer.cornerRadius = 12
+            row.isLayoutMarginsRelativeArrangement = true
+            row.layoutMargins = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 12)
+            let tapButton = UIButton(type: .custom)
+            tapButton.translatesAutoresizingMaskIntoConstraints = false
+            row.addSubview(tapButton)
+            NSLayoutConstraint.activate([
+                tapButton.topAnchor.constraint(equalTo: row.topAnchor),
+                tapButton.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+                tapButton.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+                tapButton.bottomAnchor.constraint(equalTo: row.bottomAnchor)
+            ])
+            tapButton.addAction(UIAction { [weak self] _ in
                 self?.selectedEpisode = ep
                 self?.renderEpisodes()
                 self?.loadStreams(id: ep.id)
                 self?.loadSubtitles(id: ep.id)
-            }, for: .touchUpInside)
-            episodesStack.addArrangedSubview(b)
+            })
+            episodesStack.addArrangedSubview(row)
         }
     }
     private func showSourcesMessage(_ text: String) {
