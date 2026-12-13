@@ -57,3 +57,41 @@ jobs:
           path: packages/*.deb
           if-no-files-found: error
           retention-days: 14
+
+  build-cinefinder:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout CineFinder source
+        uses: actions/checkout@v4
+        with:
+          ref: cinefinder
+          path: CineFinderRepo
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: CineFinderRepo/CineFinder
+        run: xcodegen generate
+
+      - name: Build unsigned iOS archive
+        working-directory: CineFinderRepo/CineFinder
+        run: |
+          xcodebuild -project CineFinder.xcodeproj -scheme CineFinder -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/CineFinder.xcarchive" CODE_SIGNING_ALLOWED=NO archive
+
+      - name: Package IPA for TrollStore
+        run: |
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$RUNNER_TEMP/CineFinder.xcarchive/Products/Applications/CineFinder.app" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP"
+          /usr/bin/zip -qry CineFinder-unsigned.ipa Payload
+          test -s CineFinder-unsigned.ipa
+
+      - name: Upload CineFinder IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: CineFinder-unsigned-IPA
+          path: ${{ runner.temp }}/CineFinder-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
