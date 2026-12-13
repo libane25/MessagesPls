@@ -11,6 +11,23 @@ targets:
       - Sources
     resources:
       - Assets.xcassets
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: CineFinder
+        UIUserInterfaceStyle: Dark
+        UIApplicationSupportsIndirectInputEvents: true
+        UIBackgroundModes:
+          - audio
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
     preBuildScripts:
       - name: Generate App Icon
         script: python3 "$SRCROOT/make_icon.py" "$SRCROOT/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
