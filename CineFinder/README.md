@@ -1,24 +1,40 @@
 # CineFinder
 
-Stremio-style iOS catalogue app (Swift/UIKit, Cinemeta catalogue, AVPlayer).
-Unsigned IPA for TrollStore. Built by GitHub Actions (`cinefinder-build.yml`).
+Modern Stremio-style iOS catalogue app (Swift/UIKit). Unsigned IPA for
+TrollStore. Built by GitHub Actions (`cinefinder-build.yml`).
+
+## Catalogue
+- Default: Cinemeta (popular movies/series, genres, search, detail, episodes).
+- Optional TMDB: add your own TMDB API key (v3 key or v4 read access token)
+  in Library → Settings → TMDB Catalogue. Home then uses TMDB trending /
+  popular / top-rated / upcoming rows with high-res posters and backdrops;
+  titles resolve to IMDb IDs for metadata and providers. Netflix/Apple TV+
+  have no public catalogue API, so TMDB is the closest equivalent.
+  No key or TMDB failure falls back to Cinemeta automatically.
+
+## Design
+Auto-rotating hero carousel, poster rows with ratings, skeleton loading,
+cinematic detail page (gradient backdrop, cast, episode thumbnails,
+More Like This), search with trending/recent chips, dark theme.
+
+## Player
+Custom player: PiP, AirPlay, background audio, swipe brightness (left) /
+volume (right), double-tap ±10s, speed, aspect fit/fill, subtitle
+size/delay, resume. MKV/AVI etc. via VLCKit when included in the build.
 
 ## Features
-- Home: hero banner, Popular Movies/Series + genre carousels, ratings
-- Search movies + series, detail pages (backdrop, cast, genres, runtime, IMDb ID),
-  series seasons/episodes, trailer button, More Like This
-- Providers: one-tap official (WatchHub, OpenSubtitles v3) or add any
+- Providers: one-tap official (WatchHub, OpenSubtitles v3) or any
   Stremio-compatible HTTPS manifest URL you are authorized to use.
-  Direct MP4/HLS links play in-app; external links open in Safari.
-  Torrent/YouTube stream results are shown as unsupported.
-- Subtitles from OpenSubtitles v3, shown as overlay in the player
-- Live TV: add your own M3U playlist by URL or file import, grouped/searchable channels
-- Library: favorites, history, continue watching (resume), local file import
-  (MP4/MOV/M4V; MKV not supported by built-in player), downloads of direct-link
-  streams for offline play
-- My servers: Jellyfin (URL + API key), Plex (URL + X-Plex-Token),
-  Trakt watchlist (your own client ID + username, read-only).
-  Credentials stored on-device in UserDefaults (v1).
+  Direct links play in-app; torrent/YouTube results are unsupported.
+- Live TV: your own M3U playlists (URL/file), search, XMLTV EPG guide
+  (now/next), logos.
+- Library: favorites, history, continue watching, local imports,
+  downloads, Jellyfin/Plex, Trakt watchlist (read-only).
+- Profiles (per-profile favorites/history), PIN lock, kids mode
+  (hides Live TV & Providers), new-episode notifications for favorite
+  series, iCloud sync of favorites/history when available.
+- Credentials stored on-device in UserDefaults (v1).
 
 ## Install
-Download the `CineFinder-unsigned-IPA` artifact from Actions and install with TrollStore.
+Download the `CineFinder-unsigned-IPA` artifact from Actions and install
+with TrollStore.
