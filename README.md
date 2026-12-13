@@ -54,3 +54,5 @@ Build workflow: rootless development package on pushes to main. The current sour
 
 
 Experimental Files attachment implementation is under active development.
+
+Build trigger: corrected menu layout newline.
