@@ -476,6 +476,129 @@ func handleSubtitlePick(_ urls: [URL], owner: SubtitleFileLoading?) {
     owner?.subtitleFileLoaded(ok, name: url.lastPathComponent)
 }
 
+
+// MARK: - Who's watching profile picker
+
+final class ProfilePickerViewController: UIViewController {
+    private let emojis = ["😺", "🦊", "🐼", "🦁", "🐸", "🦉", "🐙", "🦄"]
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        let title = makeLabel("Who's watching?", size: 30, weight: .bold)
+        title.textAlignment = .center
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        let grid = UIStackView()
+        grid.axis = .vertical; grid.spacing = 28; grid.alignment = .center
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        let profiles = AppSettings.profiles
+        var index = 0
+        while index < profiles.count {
+            let row = UIStackView()
+            row.axis = .horizontal; row.spacing = 36; row.alignment = .top
+            for _ in 0..<2 where index < profiles.count {
+                row.addArrangedSubview(profileView(profiles[index], isMain: index == 0))
+                index += 1
+            }
+            grid.addArrangedSubview(row)
+        }
+        scroll.addSubview(grid)
+        let downloads = bottomButton("arrow.down.circle", "Downloads") { [weak self] in
+            self?.dismiss(animated: true) {
+                guard let tabs = UIApplication.shared.windows.first?.rootViewController
+                        as? UITabBarController else { return }
+                for (i, vc) in (tabs.viewControllers ?? []).enumerated() {
+                    let inner = (vc as? UINavigationController)?.viewControllers.first
+                    if inner is Library2ViewController { tabs.selectedIndex = i; break }
+                }
+            }
+        }
+        let switchBtn = bottomButton("arrow.left.arrow.right", "Switch") { [weak self] in
+            self?.dismiss(animated: true)
+        }
+        let bottomRow = UIStackView(arrangedSubviews: [downloads, switchBtn])
+        bottomRow.axis = .horizontal; bottomRow.spacing = 60
+        bottomRow.distribution = .equalSpacing
+        title.translatesAutoresizingMaskIntoConstraints = false
+        bottomRow.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(title); view.addSubview(scroll); view.addSubview(bottomRow)
+        NSLayoutConstraint.activate([
+            title.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 36),
+            title.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            title.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+            scroll.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 36),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bottomRow.topAnchor, constant: -24),
+            grid.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 8),
+            grid.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -8),
+            grid.centerXAnchor.constraint(equalTo: scroll.frameLayoutGuide.centerXAnchor),
+            bottomRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 48),
+            bottomRow.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -48),
+            bottomRow.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -28)
+        ])
+    }
+    private func bottomButton(_ icon: String, _ text: String,
+                              action: @escaping () -> Void) -> UIButton {
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: icon)
+        config.title = text
+        config.imagePlacement = .top
+        config.imagePadding = 6
+        config.baseForegroundColor = .white
+        let b = UIButton(configuration: config)
+        b.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        return b
+    }
+    private func profileView(_ profile: Profile, isMain: Bool) -> UIView {
+        let selected = profile.id == AppSettings.currentProfile.id
+        let purple = UIColor(red: 0.55, green: 0.35, blue: 1.0, alpha: 1)
+        let avatar = UILabel()
+        avatar.text = emojis[abs(profile.colorIndex) % emojis.count]
+        avatar.font = .systemFont(ofSize: 56)
+        avatar.textAlignment = .center
+        avatar.backgroundColor = AppSettings.profileColors[
+            abs(profile.colorIndex) % AppSettings.profileColors.count]
+        avatar.layer.cornerRadius = 55
+        avatar.clipsToBounds = true
+        avatar.layer.borderWidth = selected ? 4 : 0
+        avatar.layer.borderColor = purple.cgColor
+        avatar.translatesAutoresizingMaskIntoConstraints = false
+        avatar.widthAnchor.constraint(equalToConstant: 110).isActive = true
+        avatar.heightAnchor.constraint(equalToConstant: 110).isActive = true
+        let name = makeLabel(profile.name, size: 17, weight: .semibold,
+                             color: selected ? purple : .white)
+        name.textAlignment = .center
+        name.numberOfLines = 1
+        var views: [UIView] = [avatar, name]
+        if isMain {
+            let badge = makeLabel("  Admin  ", size: 12, weight: .bold)
+            badge.textAlignment = .center
+            badge.backgroundColor = purple
+            badge.layer.cornerRadius = 10
+            badge.clipsToBounds = true
+            views.append(badge)
+        }
+        let stack = UIStackView(arrangedSubviews: views)
+        stack.axis = .vertical; stack.spacing = 8; stack.alignment = .center
+        let tap = UIButton(type: .custom)
+        tap.translatesAutoresizingMaskIntoConstraints = false
+        stack.addSubview(tap)
+        NSLayoutConstraint.activate([
+            tap.topAnchor.constraint(equalTo: stack.topAnchor),
+            tap.leadingAnchor.constraint(equalTo: stack.leadingAnchor),
+            tap.trailingAnchor.constraint(equalTo: stack.trailingAnchor),
+            tap.bottomAnchor.constraint(equalTo: stack.bottomAnchor)
+        ])
+        tap.addAction(UIAction { [weak self] _ in
+            AppSettings.selectProfile(profile)
+            NotificationCenter.default.post(name: .cineTabsChanged, object: nil)
+            self?.dismiss(animated: true)
+        }, for: .touchUpInside)
+        return stack
+    }
+}
+
 // MARK: - Custom player (gestures, PiP, AirPlay, speed, aspect, subtitles)
 
 final class CinePlayerViewController: UIViewController,
