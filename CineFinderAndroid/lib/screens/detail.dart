@@ -152,7 +152,7 @@ class _DetailScreenState extends State<DetailScreen> {
     final available = DebridProvider.values.where((p) => configured[p] == true).toList();
     if (available.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Connect Real-Debrid, TorBox or AllDebrid in Providers first.'),
+        content: Text('Connect Real-Debrid, TorBox, Premiumize or AllDebrid in Providers first.'),
       ));
       return;
     }
