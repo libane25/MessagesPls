@@ -75,6 +75,49 @@ static void MPLOpenFiles(id sender) {
     }];
 }
 
+@interface MPLFilesActionTarget : NSObject
+- (void)openFiles:(id)sender;
+@end
+@implementation MPLFilesActionTarget
+- (void)openFiles:(id)sender { MPLOpenFiles(sender); }
+@end
+
+static void MPLAddFilesButtonToMenuObject(id menuObject) {
+    MPLLog(@"[MessagesPls] send menu appeared object=%@ class=%@", menuObject, NSStringFromClass(object_getClass(menuObject)));
+    if (![menuObject isKindOfClass:UIViewController.class]) {
+        MPLLog(@"[MessagesPls] send menu argument is not a UIViewController");
+        return;
+    }
+    UIViewController *menuController=(UIViewController *)menuObject;
+    UIView *menuView=menuController.view;
+    if (!menuView) { MPLLog(@"[MessagesPls] send menu controller has no view"); return; }
+    UIButton *button=(UIButton *)objc_getAssociatedObject(menuController,MPLFilesButtonKey);
+    if (!button) {
+        button=[UIButton buttonWithType:UIButtonTypeSystem];
+        [button setTitle:@"＋ Files" forState:UIControlStateNormal];
+        button.titleLabel.font=[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+        button.backgroundColor=[UIColor secondarySystemBackgroundColor];
+        button.layer.cornerRadius=12;
+        MPLFilesActionTarget *target=[MPLFilesActionTarget new];
+        [button addTarget:target action:@selector(openFiles:) forControlEvents:UIControlEventTouchUpInside];
+        objc_setAssociatedObject(menuController,@selector(openFiles:),target,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [menuView addSubview:button];
+        objc_setAssociatedObject(menuController,MPLFilesButtonKey,button,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        MPLLog(@"[MessagesPls] Files overlay attached to send menu controller %@",NSStringFromClass(object_getClass(menuController)));
+    }
+    CGFloat h=48, inset=12;
+    button.frame=CGRectMake(inset,MAX(0,menuView.bounds.size.height-h-inset),menuView.bounds.size.width-inset*2,h);
+    button.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleTopMargin;
+}
+
+%hook CKChatInputController
+- (void)sendMenuDidAppear:(id)menuController presentationStyle:(NSInteger)style {
+    %orig;
+    MPLLog(@"[MessagesPls] CKChatInputController sendMenuDidAppear style=%ld",(long)style);
+    dispatch_async(dispatch_get_main_queue(), ^{ MPLAddFilesButtonToMenuObject(menuController); });
+}
+%end
+
 %hook CKAppMenuViewController
 - (void)viewDidLayoutSubviews {
     %orig;
