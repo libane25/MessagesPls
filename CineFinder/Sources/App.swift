@@ -1335,7 +1335,7 @@ final class DetailViewController: UIViewController {
                 tapButton.addAction(UIAction { [weak self] _ in
                     self?.navigationController?.pushViewController(
                         DetailViewController(item: sim), animated: true)
-                })
+                }, for: .touchUpInside)
                 rowStack.addArrangedSubview(card)
             }
             self.similarStack.addArrangedSubview(scroll)
@@ -1446,7 +1446,7 @@ final class DetailViewController: UIViewController {
                 self?.renderEpisodes()
                 self?.loadStreams(id: ep.id)
                 self?.loadSubtitles(id: ep.id)
-            })
+            }, for: .touchUpInside)
             episodesStack.addArrangedSubview(row)
         }
     }
