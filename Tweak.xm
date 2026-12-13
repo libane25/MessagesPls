@@ -43,31 +43,97 @@ static UIViewController *MPLCurrentComposeController(void) {
     return nil;
 }
 
-static void MPLInsertFiles(NSArray<NSURL *> *urls) {
-    UIViewController *compose=MPLCurrentComposeController();
-    MPLLog(@"[MessagesPls] insert request count=%lu compose=%@ class=%@",(unsigned long)urls.count,compose,compose ? NSStringFromClass(object_getClass(compose)) : @"nil");
-    if(!compose){ MPLLog(@"[MessagesPls] ERROR: CKSMSComposeController not found in active controller or window hierarchy"); return; }
-    SEL selector=NSSelectorFromString(@"insertAttachmentWithURL:andDescription:");
-    Method method=class_getInstanceMethod(object_getClass(compose),selector);
-    if(![compose respondsToSelector:selector]){ MPLLog(@"[MessagesPls] ERROR: attachment selector unavailable on %@",NSStringFromClass(object_getClass(compose))); return; }
-    if(method) MPLLog(@"[MessagesPls] attachment method encoding=%s",method_getTypeEncoding(method));
-    for(NSURL *url in urls){
-        BOOL scoped=[url startAccessingSecurityScopedResource];
-        NSError *copyError=nil;
-        NSString *tempDir=[NSTemporaryDirectory() stringByAppendingPathComponent:@"MessagesPls"];
-        [[NSFileManager defaultManager] createDirectoryAtPath:tempDir withIntermediateDirectories:YES attributes:nil error:nil];
-        NSString *destination=[tempDir stringByAppendingPathComponent:url.lastPathComponent ?: @"attachment"];
-        [[NSFileManager defaultManager] removeItemAtPath:destination error:nil];
-        BOOL copied=[[NSFileManager defaultManager] copyItemAtURL:url toURL:[NSURL fileURLWithPath:destination] error:&copyError];
-        if(scoped) [url stopAccessingSecurityScopedResource];
-        if(!copied){ MPLLog(@"[MessagesPls] copy failed %@: %@",url,copyError); continue; }
-        NSURL *localURL=[NSURL fileURLWithPath:destination];
-        BOOL inserted=((BOOL(*)(id,SEL,NSURL *,NSString *))[compose methodForSelector:selector])(compose,selector,localURL,url.lastPathComponent);
-        MPLLog(@"[MessagesPls] insertAttachmentWithURL %@ returned=%d",url.lastPathComponent,inserted);
-        if (!inserted) MPLLog(@"[MessagesPls] Messages rejected attachment %@; checking insertData fallback is not attempted",url.lastPathComponent);
+static NSString *MPLMIMETypeForURL(NSURL *url) {
+    if (@available(iOS 14.0, *)) {
+        UTType *type = [UTType typeWithFilenameExtension:url.pathExtension];
+        NSString *mime = type.preferredMIMEType;
+        if (mime.length) return mime;
     }
+    CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension,
+        (__bridge CFStringRef)(url.pathExtension ?: @""), NULL);
+    if (uti) {
+        CFStringRef mimeRef = UTTypeCopyPreferredTagWithClass(uti, kUTTagClassMIMEType);
+        CFRelease(uti);
+        if (mimeRef) {
+            NSString *mime = [(__bridge NSString *)mimeRef copy];
+            CFRelease(mimeRef);
+            if (mime.length) return mime;
+        }
+    }
+    return @"application/octet-stream";
 }
 
+static void MPLInsertFiles(NSArray<NSURL *> *urls) {
+    UIViewController *compose=MPLCurrentComposeController();
+    MPLLog(@"[MessagesPls] INSERT START count=%lu compose=%p class=%@",(unsigned long)urls.count,compose,compose ? NSStringFromClass(object_getClass(compose)) : @"nil");
+    if(!compose){ MPLLog(@"[MessagesPls] ERROR: compose controller is nil; picker returned files but there is nowhere to insert them"); return; }
+
+    SEL urlSEL=NSSelectorFromString(@"insertAttachmentWithURL:andDescription:");
+    SEL dataSEL=NSSelectorFromString(@"insertData:MIMEType:exportedFilename:");
+    SEL filenameSEL=NSSelectorFromString(@"insertFilename:MIMEType:exportedFilename:options:");
+    for(NSURL *url in urls) {
+        @autoreleasepool {
+            BOOL scoped=[url startAccessingSecurityScopedResource];
+            NSError *copyError=nil;
+            NSString *tempDir=[NSTemporaryDirectory() stringByAppendingPathComponent:@"MessagesPls"];
+            [[NSFileManager defaultManager] createDirectoryAtPath:tempDir withIntermediateDirectories:YES attributes:nil error:nil];
+            NSString *name=url.lastPathComponent.length ? url.lastPathComponent : @"attachment";
+            NSString *destination=[tempDir stringByAppendingPathComponent:name];
+            [[NSFileManager defaultManager] removeItemAtPath:destination error:nil];
+            BOOL copied=[[NSFileManager defaultManager] copyItemAtURL:url toURL:[NSURL fileURLWithPath:destination] error:&copyError];
+            if(scoped) [url stopAccessingSecurityScopedResource];
+            if(!copied){ MPLLog(@"[MessagesPls] COPY FAILED name=%@ error=%@",name,copyError); continue; }
+
+            NSURL *localURL=[NSURL fileURLWithPath:destination];
+            NSString *mime=MPLMIMETypeForURL(localURL);
+            BOOL accepted=YES;
+            SEL acceptsSEL=NSSelectorFromString(@"acceptsMIMEType:");
+            if([compose respondsToSelector:acceptsSEL]) {
+                accepted=((BOOL(*)(id,SEL,id))[compose methodForSelector:acceptsSEL])(compose,acceptsSEL,mime);
+            }
+            MPLLog(@"[MessagesPls] FILE READY name=%@ bytes=%llu mime=%@ accepts=%d path=%@",name,
+                (unsigned long long)[[[NSFileManager defaultManager] attributesOfItemAtPath:destination error:nil] fileSize],mime,accepted,destination);
+
+            BOOL inserted=NO;
+            if([compose respondsToSelector:urlSEL]) {
+                Method m=class_getInstanceMethod(object_getClass(compose),urlSEL);
+                MPLLog(@"[MessagesPls] TRY URL method encoding=%s",m ? method_getTypeEncoding(m) : "unknown");
+                inserted=((BOOL(*)(id,SEL,id,id))[compose methodForSelector:urlSEL])(compose,urlSEL,localURL,name);
+                MPLLog(@"[MessagesPls] URL INSERT result=%d",inserted);
+            } else {
+                MPLLog(@"[MessagesPls] URL INSERT selector missing");
+            }
+
+            if(!inserted && [compose respondsToSelector:dataSEL]) {
+                NSError *readError=nil;
+                NSData *data=[NSData dataWithContentsOfURL:localURL options:NSDataReadingMappedIfSafe error:&readError];
+                if(data) {
+                    Method m=class_getInstanceMethod(object_getClass(compose),dataSEL);
+                    MPLLog(@"[MessagesPls] TRY DATA method encoding=%s bytes=%lu",m ? method_getTypeEncoding(m) : "unknown",(unsigned long)data.length);
+                    inserted=((BOOL(*)(id,SEL,id,id,id))[compose methodForSelector:dataSEL])(compose,dataSEL,data,mime,name);
+                    MPLLog(@"[MessagesPls] DATA INSERT result=%d",inserted);
+                } else {
+                    MPLLog(@"[MessagesPls] DATA READ FAILED name=%@ error=%@",name,readError);
+                }
+            }
+
+            if(!inserted && [compose respondsToSelector:filenameSEL]) {
+                Method m=class_getInstanceMethod(object_getClass(compose),filenameSEL);
+                MPLLog(@"[MessagesPls] TRY FILENAME method encoding=%s",m ? method_getTypeEncoding(m) : "unknown");
+                inserted=((BOOL(*)(id,SEL,id,id,id,id))[compose methodForSelector:filenameSEL])(compose,filenameSEL,destination,mime,name,@{});
+                MPLLog(@"[MessagesPls] FILENAME INSERT result=%d",inserted);
+            }
+
+            if(inserted) {
+                SEL showSEL=NSSelectorFromString(@"showInsertedItemInEntryView");
+                if([compose respondsToSelector:showSEL]) ((void(*)(id,SEL))[compose methodForSelector:showSEL])(compose,showSEL);
+                MPLLog(@"[MessagesPls] SUCCESS: Messages accepted %@",name);
+            } else {
+                MPLLog(@"[MessagesPls] ALL INSERT METHODS FAILED for %@; check recipient type and Messages compose state",name);
+            }
+        }
+    }
+}
 static void MPLOpenFiles(id sender) {
     UIViewController *presenter=nil;
     if([sender isKindOfClass:UIView.class]){
