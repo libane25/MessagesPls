@@ -15,7 +15,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         tabs.viewControllers = [
             nav(HomeViewController(), title: "Home", icon: "house.fill"),
             nav(SearchViewController(), title: "Search", icon: "magnifyingglass"),
-            nav(LibraryViewController(), title: "Library", icon: "heart.fill"),
+            nav(LiveViewController(), title: "Live TV", icon: "tv.fill"),
+            nav(Library2ViewController(), title: "Library", icon: "heart.fill"),
             nav(AddonManagerViewController(), title: "Providers", icon: "puzzlepiece.extension.fill")
         ]
         tabs.tabBar.tintColor = Theme.accent
@@ -94,12 +95,13 @@ struct MediaItem: Codable, Equatable {
     let director: [String]
     let cast: [String]
     var videos: [Episode]?
+    var trailerId: String?
 
     static func == (a: MediaItem, b: MediaItem) -> Bool { a.id == b.id && a.type == b.type }
 
     enum CodingKeys: String, CodingKey {
         case id, imdb_id, type, name, poster, background, description, releaseInfo, year
-        case imdbRating, genres, genre, runtime, director, cast, videos
+        case imdbRating, genres, genre, runtime, director, cast, videos, trailerStreams
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -118,6 +120,8 @@ struct MediaItem: Codable, Equatable {
         director = flexStrings(c, .director)
         cast = flexStrings(c, .cast)
         videos = try? c.decodeIfPresent([Lossy<Episode>].self, forKey: .videos)?.compactMap { $0.value } ?? nil
+        let trailers = (try? c.decodeIfPresent([TrailerStream].self, forKey: .trailerStreams)) ?? nil
+        trailerId = trailers?.first?.ytId
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -144,6 +148,8 @@ struct MediaItem: Codable, Equatable {
         return r
     }
 }
+
+struct TrailerStream: Decodable { let ytId: String?; let title: String? }
 
 struct Lossy<T: Decodable>: Decodable {
     let value: T?
@@ -306,8 +312,8 @@ final class StremioClient {
             case .failure(let e): completion(.failure(e))
             case .success(let manifest):
                 let resources = manifest.resources ?? []
-                guard resources.contains(where: { $0.name == "stream" }) else {
-                    completion(.failure(CineError.invalidManifest("It does not provide stream results."))); return
+                guard resources.contains(where: { $0.name == "stream" || $0.name == "subtitles" }) else {
+                    completion(.failure(CineError.invalidManifest("It does not provide stream or subtitle results."))); return
                 }
                 var types = Set(manifest.types ?? [])
                 var prefixes = Set(manifest.idPrefixes ?? [])
@@ -888,6 +894,11 @@ final class DetailViewController: UIViewController {
     private let sourcesStack = UIStackView()
     private let episodesHeading = makeLabel("Episodes", size: 20, weight: .bold)
     private let episodesStack = UIStackView()
+    private let trailerButton = UIButton(type: .system)
+    private let subsHeading = makeLabel("Subtitles", size: 20, weight: .bold)
+    private let subsStack = UIStackView()
+    private let similarHeading = makeLabel("More Like This", size: 20, weight: .bold)
+    private let similarStack = UIStackView()
     private var selectedEpisode: Episode?
 
     init(item: MediaItem) { self.item = item; super.init(nibName: nil, bundle: nil) }
@@ -908,6 +919,12 @@ final class DetailViewController: UIViewController {
         favButton.addTarget(self, action: #selector(toggleFav), for: .touchUpInside)
         sourcesStack.axis = .vertical; sourcesStack.spacing = 8
         episodesStack.axis = .vertical; episodesStack.spacing = 6
+        subsStack.axis = .vertical; subsStack.spacing = 6
+        similarStack.axis = .vertical; similarStack.spacing = 6
+        trailerButton.setTitle("▶  Watch Trailer", for: .normal)
+        trailerButton.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
+        trailerButton.contentHorizontalAlignment = .leading
+        trailerButton.addAction(UIAction { [weak self] _ in self?.openTrailer() }, for: .touchUpInside)
         stack.axis = .vertical; stack.spacing = 12
         stack.isLayoutMarginsRelativeArrangement = true
         stack.layoutMargins = UIEdgeInsets(top: 0, left: 16, bottom: 32, right: 16)
@@ -918,7 +935,9 @@ final class DetailViewController: UIViewController {
         poster.heightAnchor.constraint(equalToConstant: 138).isActive = true
 
         [backdrop, titleRow, metaLabel, genreLabel, descLabel, peopleLabel,
-         favButton, episodesHeading, episodesStack, sourcesHeading, sourcesStack]
+         favButton, trailerButton, episodesHeading, episodesStack,
+         sourcesHeading, sourcesStack, subsHeading, subsStack,
+         similarHeading, similarStack]
             .forEach { stack.addArrangedSubview($0) }
         backdrop.heightAnchor.constraint(equalToConstant: 230).isActive = true
         // Backdrop spans edge to edge by offsetting stack margins visually via negative insets trick:
@@ -962,7 +981,107 @@ final class DetailViewController: UIViewController {
         people.append("IMDb: \(item.id)")
         peopleLabel.text = people.joined(separator: "\n")
         updateFavButton()
+        trailerButton.isHidden = (item.trailerId ?? "").isEmpty
         renderEpisodes()
+    }
+    private func openTrailer() {
+        guard let yt = item.trailerId, !yt.isEmpty,
+              let url = URL(string: "https://www.youtube.com/watch?v=\(yt)") else { return }
+        present(SFSafariViewController(url: url), animated: true)
+    }
+    private func loadSubtitles(id: String) {
+        subsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        subsStack.addArrangedSubview(makeLabel("Loading subtitles…", size: 14, color: Theme.secondary))
+        let type = item.type ?? "movie"
+        guard let url = URL(string: "https://opensubtitles-v3.strem.io/subtitles/\(type)/\(id).json") else { return }
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            var subs: [[String: Any]] = []
+            if let data = data,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                subs = obj["subtitles"] as? [[String: Any]] ?? []
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.subsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+                // One entry per language, max 12 languages
+                var seen = Set<String>()
+                var shown = 0
+                for sub in subs {
+                    let lang = (sub["lang"] as? String) ?? "?"
+                    if seen.contains(lang) || shown >= 12 { continue }
+                    guard let subURL = sub["url"] as? String else { continue }
+                    seen.insert(lang); shown += 1
+                    let b = UIButton(type: .system)
+                    b.setTitle("💬  \(lang.uppercased()) — use in player", for: .normal)
+                    b.setTitleColor(.white, for: .normal)
+                    b.titleLabel?.font = .systemFont(ofSize: 15)
+                    b.contentHorizontalAlignment = .leading
+                    b.backgroundColor = Theme.card
+                    b.layer.cornerRadius = 8
+                    b.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+                    b.addAction(UIAction { [weak self] _ in
+                        self?.downloadSubtitle(urlString: subURL, lang: lang)
+                    }, for: .touchUpInside)
+                    self.subsStack.addArrangedSubview(b)
+                }
+                if shown == 0 {
+                    self.subsStack.addArrangedSubview(
+                        makeLabel("No subtitles found.", size: 14, color: Theme.secondary))
+                }
+            }
+        }.resume()
+    }
+    private func downloadSubtitle(urlString: String, lang: String) {
+        guard let url = URL(string: urlString) else { return }
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            let cues = parseSRT(text)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if cues.isEmpty {
+                    let a = UIAlertController(title: "Subtitles",
+                        message: "Could not load that subtitle file.", preferredStyle: .alert)
+                    a.addAction(UIAlertAction(title: "OK", style: .default))
+                    self.present(a, animated: true)
+                } else {
+                    SubtitleStore.shared.cues = cues
+                    SubtitleStore.shared.label = lang
+                    let a = UIAlertController(title: "Subtitles ready",
+                        message: "\(lang.uppercased()) subtitles will show in the player for this title.",
+                        preferredStyle: .alert)
+                    a.addAction(UIAlertAction(title: "OK", style: .default))
+                    self.present(a, animated: true)
+                }
+            }
+        }.resume()
+    }
+    private func loadSimilar() {
+        guard let genre = item.genres.first else {
+            similarHeading.isHidden = true; similarStack.isHidden = true; return
+        }
+        StremioClient.shared.genre(genre) { [weak self] r in
+            guard let self = self, case .success(let items) = r else { return }
+            let similar = items.filter { $0.id != self.item.id }.prefix(10)
+            self.similarHeading.isHidden = similar.isEmpty
+            self.similarStack.isHidden = similar.isEmpty
+            self.similarStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            for sim in similar {
+                let b = UIButton(type: .system)
+                let rating = sim.ratingText.map { "  ★ \($0)" } ?? ""
+                b.setTitle("\(sim.name)  \(sim.yearText ?? "")\(rating)", for: .normal)
+                b.setTitleColor(.white, for: .normal)
+                b.titleLabel?.font = .systemFont(ofSize: 15)
+                b.contentHorizontalAlignment = .leading
+                b.backgroundColor = Theme.card
+                b.layer.cornerRadius = 8
+                b.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+                b.addAction(UIAction { [weak self] _ in
+                    self?.navigationController?.pushViewController(
+                        DetailViewController(item: sim), animated: true)
+                }, for: .touchUpInside)
+                self.similarStack.addArrangedSubview(b)
+            }
+        }
     }
     private func updateFavButton() {
         let fav = LibraryStore.shared.isFavorite(item)
@@ -981,8 +1100,10 @@ final class DetailViewController: UIViewController {
                 LibraryStore.shared.recordHistory(meta)
                 self.render()
             }
+            self.loadSimilar()
             if (self.item.type ?? "movie") == "movie" {
                 self.loadStreams(id: self.item.id)
+                self.loadSubtitles(id: self.item.id)
             } else if self.selectedEpisode == nil {
                 self.showSourcesMessage("Select an episode to see sources.")
             }
@@ -1013,6 +1134,7 @@ final class DetailViewController: UIViewController {
                 self?.selectedEpisode = ep
                 self?.renderEpisodes()
                 self?.loadStreams(id: ep.id)
+                self?.loadSubtitles(id: ep.id)
             }, for: .touchUpInside)
             episodesStack.addArrangedSubview(b)
         }
@@ -1052,7 +1174,31 @@ final class DetailViewController: UIViewController {
                 b.layer.cornerRadius = 8
                 b.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
                 b.addAction(UIAction { [weak self] _ in self?.play(stream) }, for: .touchUpInside)
-                self.sourcesStack.addArrangedSubview(b)
+                if let urlString = stream.url, let dlURL = URL(string: urlString),
+                   ["http", "https"].contains(dlURL.scheme?.lowercased() ?? ""),
+                   !urlString.contains(".m3u8") {
+                    let row = UIStackView(arrangedSubviews: [b])
+                    row.axis = .horizontal; row.spacing = 8
+                    let dl = UIButton(type: .system)
+                    dl.setTitle("⬇", for: .normal)
+                    dl.titleLabel?.font = .systemFont(ofSize: 20)
+                    dl.backgroundColor = Theme.card
+                    dl.layer.cornerRadius = 8
+                    dl.widthAnchor.constraint(equalToConstant: 52).isActive = true
+                    let name = self.item.name
+                    dl.addAction(UIAction { [weak self] _ in
+                        DownloadManager.shared.start(url: dlURL, name: name)
+                        let a = UIAlertController(title: "Downloading",
+                            message: "Progress is in Library → Downloads.",
+                            preferredStyle: .alert)
+                        a.addAction(UIAlertAction(title: "OK", style: .default))
+                        self?.present(a, animated: true)
+                    }, for: .touchUpInside)
+                    row.addArrangedSubview(dl)
+                    self.sourcesStack.addArrangedSubview(row)
+                } else {
+                    self.sourcesStack.addArrangedSubview(b)
+                }
             }
         }
     }
@@ -1060,10 +1206,8 @@ final class DetailViewController: UIViewController {
         LibraryStore.shared.recordHistory(item)
         if let urlString = stream.url, let url = URL(string: urlString),
            ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
-            let player = AVPlayer(url: url)
-            let vc = AVPlayerViewController()
-            vc.player = player
-            present(vc, animated: true) { player.play() }
+            PlayerPresenter.play(url: url, title: item.name, from: self,
+                                 resumeKey: item.id)
         } else if let ext = stream.externalUrl, let url = URL(string: ext),
                   url.scheme?.lowercased() == "https" {
             present(SFSafariViewController(url: url), animated: true)
@@ -1090,13 +1234,33 @@ final class AddonManagerViewController: UITableViewController {
         navigationItem.rightBarButtonItem = UIBarButtonItem(
             barButtonSystemItem: .add, target: self, action: #selector(addTapped))
     }
+    private let official: [(name: String, desc: String, url: String)] = [
+        ("WatchHub", "Where to watch legally (Netflix, iTunes, etc.)",
+         "https://watchhub.strem.io/manifest.json"),
+        ("OpenSubtitles v3", "Subtitles in many languages",
+         "https://opensubtitles-v3.strem.io/manifest.json")
+    ]
     override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); tableView.reloadData() }
+    override func numberOfSections(in t: UITableView) -> Int { 2 }
+    override func tableView(_ t: UITableView, titleForHeaderInSection s: Int) -> String? {
+        s == 0 ? "Official Providers (one tap)" : "Installed"
+    }
     override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int {
-        max(AddonStore.shared.addons.count, 1)
+        s == 0 ? official.count : max(AddonStore.shared.addons.count, 1)
     }
     override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
         let cell = t.dequeueReusableCell(withIdentifier: "cell") ?? UITableViewCell(style: .subtitle, reuseIdentifier: "cell")
         cell.backgroundColor = Theme.background
+        if ip.section == 0 {
+            let o = official[ip.row]
+            let installed = AddonStore.shared.addons.contains { $0.manifestURL == o.url }
+            cell.textLabel?.text = o.name + (installed ? "  ✓" : "")
+            cell.textLabel?.textColor = .white
+            cell.detailTextLabel?.text = o.desc
+            cell.detailTextLabel?.textColor = Theme.secondary
+            cell.accessoryType = installed ? .checkmark : .disclosureIndicator
+            return cell
+        }
         let addons = AddonStore.shared.addons
         if addons.isEmpty {
             cell.textLabel?.text = "No providers yet. Tap + and paste a provider's HTTPS manifest URL (…/manifest.json). Only add providers you are authorized to use."
@@ -1112,8 +1276,12 @@ final class AddonManagerViewController: UITableViewController {
         }
         return cell
     }
+    override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
+        guard ip.section == 0, let url = URL(string: official[ip.row].url) else { return }
+        install(url)
+    }
     override func tableView(_ t: UITableView, commit style: UITableViewCell.EditingStyle, forRowAt ip: IndexPath) {
-        guard style == .delete, ip.row < AddonStore.shared.addons.count else { return }
+        guard ip.section == 1, style == .delete, ip.row < AddonStore.shared.addons.count else { return }
         AddonStore.shared.remove(at: ip.row)
         t.reloadData()
     }
