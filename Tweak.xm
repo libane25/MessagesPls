@@ -72,6 +72,61 @@ static void MPLRunRuntimeProbe(void) {
     }
 }
 
+
+static void MPLDescribeObject(id object, NSString *tag) {
+    if (!object) {
+        MPLLog(@"[MessagesPls][menu] %@ = nil", tag);
+        return;
+    }
+    Class cls = object_getClass(object);
+    MPLLog(@"[MessagesPls][menu] %@ class=%@ description=%@", tag,
+           NSStringFromClass(cls), object);
+    unsigned int count = 0;
+    objc_property_t *properties = class_copyPropertyList(cls, &count);
+    for (unsigned int i = 0; i < count && i < 40; i++) {
+        const char *name = property_getName(properties[i]);
+        const char *attrs = property_getAttributes(properties[i]);
+        MPLLog(@"[MessagesPls][menu] %@ property=%s attrs=%s", tag,
+               name ?: "?", attrs ?: "?");
+    }
+    free(properties);
+    unsigned int ivarCount = 0;
+    Ivar *ivars = class_copyIvarList(cls, &ivarCount);
+    for (unsigned int i = 0; i < ivarCount && i < 40; i++) {
+        const char *name = ivar_getName(ivars[i]);
+        const char *type = ivar_getTypeEncoding(ivars[i]);
+        MPLLog(@"[MessagesPls][menu] %@ ivar=%s type=%s", tag,
+               name ?: "?", type ?: "?");
+    }
+    free(ivars);
+}
+
+%hook CKAppMenuViewController
+- (NSArray *)menuItems {
+    NSArray *items = %orig;
+    static BOOL logged = NO;
+    if (!logged) {
+        logged = YES;
+        MPLLog(@"[MessagesPls][menu] menuItems count=%lu", (unsigned long)items.count);
+        [items enumerateObjectsUsingBlock:^(id item, NSUInteger idx, BOOL *stop) {
+            MPLDescribeObject(item, [NSString stringWithFormat:@"item[%lu]", (unsigned long)idx]);
+        }];
+        MPLDescribeObject([self dataSource], @"menu.dataSource");
+        MPLDescribeObject([self delegate], @"menu.delegate");
+    }
+    return items;
+}
+%end
+
+%hook CKChatInputController
+- (void)appMenuViewController:(id)controller didSelectMenuItem:(id)item {
+    MPLLog(@"[MessagesPls][menu] didSelectMenuItem controller=%@ item=%@",
+           NSStringFromClass(object_getClass(controller)), item);
+    MPLDescribeObject(item, @"selectedItem");
+    %orig;
+}
+%end
+
 %ctor {
     @autoreleasepool {
         MPLLog(@"[MessagesPls] experimental rootless build loaded");
