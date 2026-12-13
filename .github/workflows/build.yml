@@ -78,7 +78,7 @@ jobs:
       - name: Build unsigned iOS archive
         working-directory: CineFinderRepo/CineFinder
         run: |
-          xcodebuild -project CineFinder.xcodeproj -scheme CineFinder -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/CineFinder.xcarchive" CODE_SIGNING_ALLOWED=NO archive
+          xcodebuild -project CineFinder.xcodeproj -scheme CineFinder -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/CineFinder.xcarchive" GENERATE_INFOPLIST_FILE=YES CODE_SIGNING_ALLOWED=NO archive
 
       - name: Package IPA for TrollStore
         run: |
