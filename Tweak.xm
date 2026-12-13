@@ -143,6 +143,7 @@ static void MPLInsertFiles(NSArray<NSURL *> *urls) {
     }
 }
 static void MPLOpenFiles(id sender) {
+    MPLLog(@"[MessagesPls] OPEN FILES tapped sender=%@",sender);
     UIViewController *presenter=nil;
     if([sender isKindOfClass:UIView.class]){
         UIResponder *responder=(UIResponder *)sender;
@@ -152,6 +153,7 @@ static void MPLOpenFiles(id sender) {
     if(!presenter) presenter=MPLCurrentComposeController();
     if(!presenter){ MPLLog(@"[MessagesPls] no presenter found"); return; }
     [MPLFilesPicker presentFromViewController:presenter completion:^(NSArray<NSURL *> *urls){
+        MPLLog(@"[MessagesPls] PICKER completion count=%lu",(unsigned long)urls.count);
         if(!urls.count) return;
         // Wait for the picker/menu dismissal to finish; inserting while a
         // modal is still on screen gets silently dropped by Messages.
