@@ -2,7 +2,7 @@ name: Build rootless tweak
 
 on:
   push:
-    branches: [main]
+    branches: [main, cinefinder]
   workflow_dispatch:
 
 permissions:
