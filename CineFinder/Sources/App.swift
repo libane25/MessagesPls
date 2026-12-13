@@ -43,14 +43,14 @@ enum Theme {
 // MARK: - Flexible decoding helpers
 
 private func flexString(_ c: KeyedDecodingContainer<MediaItem.CodingKeys>, _ key: MediaItem.CodingKeys) -> String? {
-    if let s = try? c.decodeIfPresent(String.self, forKey: key), let s = s, !s.isEmpty { return s }
-    if let i = try? c.decodeIfPresent(Int.self, forKey: key), let i = i { return String(i) }
-    if let d = try? c.decodeIfPresent(Double.self, forKey: key), let d = d { return String(d) }
+    if let s = try? c.decodeIfPresent(String.self, forKey: key), !s.isEmpty { return s }
+    if let i = try? c.decodeIfPresent(Int.self, forKey: key) { return String(i) }
+    if let d = try? c.decodeIfPresent(Double.self, forKey: key) { return String(d) }
     return nil
 }
 private func flexStrings(_ c: KeyedDecodingContainer<MediaItem.CodingKeys>, _ key: MediaItem.CodingKeys) -> [String] {
-    if let a = try? c.decodeIfPresent([String].self, forKey: key), let a = a { return a }
-    if let s = try? c.decodeIfPresent(String.self, forKey: key), let s = s, !s.isEmpty { return [s] }
+    if let a = try? c.decodeIfPresent([String].self, forKey: key) { return a }
+    if let s = try? c.decodeIfPresent(String.self, forKey: key), !s.isEmpty { return [s] }
     return []
 }
 
