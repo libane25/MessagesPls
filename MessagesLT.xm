@@ -9,6 +9,8 @@
 
 static NSDictionary *MLTPrefs = nil;
 static BOOL MLTAllowMarkRead = NO;
+static const void *MLTButtonKey = &MLTButtonKey;
+static const void *MLTOrigLayoutKey = &MLTOrigLayoutKey;
 
 static void MLTReloadPrefs(void) {
     NSDictionary *prefs = nil;
@@ -95,6 +97,16 @@ static void MLTApplyUnreadColor(id view) {
 
 // Swizzle layoutSubviews on candidate unread-indicator classes if they
 // exist on this iOS version; absent classes are simply skipped.
+static void MLTUnreadLayoutSubviews(id self_, SEL _cmd) {
+    NSValue *v = objc_getAssociatedObject([self_ class], MLTOrigLayoutKey);
+    if (!v) v = objc_getAssociatedObject(object_getClass(self_), MLTOrigLayoutKey);
+    IMP origIMP = v ? (IMP)[v pointerValue] : NULL;
+    if (origIMP && origIMP != (IMP)MLTUnreadLayoutSubviews) {
+        ((void (*)(id, SEL))origIMP)(self_, _cmd);
+    }
+    MLTApplyUnreadColor(self_);
+}
+
 static void MLTInstallUnreadColorHooks(void) {
     NSArray<NSString *> *candidates = @[
         @"CKUnreadIndicatorView",
@@ -109,11 +121,10 @@ static void MLTInstallUnreadColorHooks(void) {
         Method orig = class_getInstanceMethod(cls, sel);
         if (!orig) continue;
         IMP origIMP = method_getImplementation(orig);
-        IMP newIMP = imp_implementationWithBlock(^(id self_) {
-            ((void (*)(id, SEL))origIMP)(self_, sel);
-            MLTApplyUnreadColor(self_);
-        });
-        method_setImplementation(orig, newIMP);
+        objc_setAssociatedObject(cls, MLTOrigLayoutKey,
+                                 [NSValue valueWithPointer:(void *)origIMP],
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        method_setImplementation(orig, (IMP)MLTUnreadLayoutSubviews);
         NSLog(@"[MessagesLT] unread colour hook on %@", name);
     }
 }
@@ -211,9 +222,7 @@ static id MLTConversationOf(id chatController) {
     return %orig;
 }
 
-- (void)setLocalUserIsComposing:(BOOL)composing
-            withPluginBundleID:(id)bundleID
-           typingIndicatorData:(id)data {
+- (void)setLocalUserIsComposing:(BOOL)composing withPluginBundleID:(id)bundleID typingIndicatorData:(id)data {
     if (MLTHideTyping() && composing) { %orig(NO, bundleID, nil); return; }
     %orig;
 }
@@ -226,9 +235,7 @@ static id MLTConversationOf(id chatController) {
 }
 
 // Mark read on react/tapback.
-- (void)sendMessageAcknowledgment:(long long)ack
-                      forChatItem:(id)chatItem
-                previewController:(id)preview {
+- (void)sendMessageAcknowledgment:(NSInteger)ack forChatItem:(id)chatItem previewController:(id)preview {
     %orig;
     if (MLTEnabled() && MLTBool(@"readOnReact", NO)) {
         MLTMarkConversationRead(MLTConversationOf(self));
@@ -243,8 +250,7 @@ static id MLTConversationOf(id chatController) {
     if (![self respondsToSelector:@selector(toggleUnreadState:)]) return;
     if (![self isKindOfClass:[UIViewController class]]) return;
     UIViewController *vc = (UIViewController *)self;
-    static const void *kMLTButtonKey = &kMLTButtonKey;
-    if (objc_getAssociatedObject(self, kMLTButtonKey)) return;
+    if (objc_getAssociatedObject(self, MLTButtonKey)) return;
     UIBarButtonItem *item = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"envelope.open"]
                 style:UIBarButtonItemStylePlain
@@ -256,7 +262,7 @@ static id MLTConversationOf(id chatController) {
     }
     [items addObject:item];
     vc.navigationItem.rightBarButtonItems = items;
-    objc_setAssociatedObject(self, kMLTButtonKey, item,
+    objc_setAssociatedObject(self, MLTButtonKey, item,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
