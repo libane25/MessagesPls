@@ -161,14 +161,118 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
     var progress: [String: Double] = [:]   // filename -> 0...1
     var bytes: [String: (written: Int64, expected: Int64)] = [:]
     private var lastPost: [String: Date] = [:]
+    // Pause/resume + speed tracking
+    private(set) var pausedNames: Set<String> = []
+    private var pausingNames: Set<String> = []
+    private var cancellingNames: Set<String> = []
+    private var speedSamples: [String: (date: Date, bytes: Int64, mbps: Double)] = [:]
+    private let pausedKey = "CineFinder.pausedDownloads" // name -> [url, written, expected]
+    var activeNames: [String] {
+        Array(Set(progress.keys).union(pausedNames)).sorted()
+    }
+    func isPaused(_ name: String) -> Bool { pausedNames.contains(name) }
+    private func resumeDataURL(_ name: String) -> URL {
+        FileStore.folder("ResumeData").appendingPathComponent(name + ".resume")
+    }
+    private func persistPaused() {
+        var dict: [String: [String]] = [:]
+        let old = UserDefaults.standard.dictionary(forKey: pausedKey) as? [String: [String]] ?? [:]
+        for name in pausedNames { if let v = old[name] { dict[name] = v } }
+        UserDefaults.standard.set(dict, forKey: pausedKey)
+    }
+    private func savePausedMeta(name: String, url: String) {
+        var dict = UserDefaults.standard.dictionary(forKey: pausedKey) as? [String: [String]] ?? [:]
+        let b = bytes[name]
+        dict[name] = [url, String(b?.written ?? 0), String(b?.expected ?? -1)]
+        UserDefaults.standard.set(dict, forKey: pausedKey)
+    }
+    func cancel(name: String) {
+        cancellingNames.insert(name)
+        pausedNames.remove(name)
+        try? FileManager.default.removeItem(at: resumeDataURL(name))
+        var dict = UserDefaults.standard.dictionary(forKey: pausedKey) as? [String: [String]] ?? [:]
+        dict[name] = nil; UserDefaults.standard.set(dict, forKey: pausedKey)
+        progress[name] = nil; bytes[name] = nil; speedSamples[name] = nil; lastPost[name] = nil
+        session.getAllTasks { tasks in
+            for task in tasks where task.taskDescription == name { task.cancel() }
+        }
+        NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
+    }
+    func pause(name: String) {
+        pausingNames.insert(name)
+        session.getAllTasks { [weak self] tasks in
+            guard let self = self else { return }
+            for task in tasks where task.taskDescription == name {
+                guard let dl = task as? URLSessionDownloadTask else { continue }
+                let urlString = dl.originalRequest?.url?.absoluteString ?? ""
+                dl.cancel(byProducingResumeData: { [weak self] data in
+                    guard let self = self else { return }
+                    DispatchQueue.main.async {
+                        if let data = data {
+                            try? data.write(to: self.resumeDataURL(name), options: .atomic)
+                        }
+                        self.savePausedMeta(name: name, url: urlString)
+                        self.pausedNames.insert(name)
+                        self.speedSamples[name] = nil
+                        NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
+                    }
+                })
+            }
+        }
+    }
+    func resume(name: String) {
+        pausedNames.remove(name)
+        let dict = UserDefaults.standard.dictionary(forKey: pausedKey) as? [String: [String]] ?? [:]
+        let urlString = dict[name]?.first ?? ""
+        var task: URLSessionDownloadTask?
+        if let data = try? Data(contentsOf: resumeDataURL(name)), !data.isEmpty {
+            task = session.downloadTask(withResumeData: data)
+        } else if let url = URL(string: urlString) {
+            task = session.downloadTask(with: url) // no resume data: restart
+        }
+        guard let task = task else {
+            lastError = "Could not resume \(name): no resume data or URL saved."
+            pausedNames.insert(name)
+            NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
+            return
+        }
+        task.taskDescription = name
+        names[task.taskIdentifier] = name
+        persistNames()
+        if progress[name] == nil { progress[name] = 0 }
+        task.resume()
+        NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
+    }
+    func speedText(_ name: String) -> String {
+        if pausedNames.contains(name) { return "Paused" }
+        guard let sample = speedSamples[name], sample.mbps > 0.01 else { return "" }
+        var text = String(format: "%.1f MB/s", sample.mbps)
+        if let b = bytes[name], b.expected > b.written {
+            let eta = Double(b.expected - b.written) / (sample.mbps * 1_000_000)
+            if eta.isFinite {
+                let m = Int(eta) / 60, sec = Int(eta) % 60
+                text += m > 0 ? " · ~\(m)m \(sec)s left" : " · ~\(sec)s left"
+            }
+        }
+        return text
+    }
     func progressText(_ name: String) -> String {
         let fmt = ByteCountFormatter(); fmt.countStyle = .file
         if let b = bytes[name], b.expected > 0 {
             let pct = Int(Double(b.written) / Double(b.expected) * 100)
-            return "Downloading… \(pct)% · \(fmt.string(fromByteCount: b.written)) of \(fmt.string(fromByteCount: b.expected))"
+            let sp = speedText(name)
+            return "Downloading… \(pct)% · \(fmt.string(fromByteCount: b.written)) of \(fmt.string(fromByteCount: b.expected))" + (sp.isEmpty ? "" : " · \(sp)")
         }
         if let b = bytes[name], b.written > 0 {
-            return "Downloading… \(fmt.string(fromByteCount: b.written)) so far"
+            let sp = speedText(name)
+            return "Downloading… \(fmt.string(fromByteCount: b.written)) so far" + (sp.isEmpty ? "" : " · \(sp)")
+        }
+        if pausedNames.contains(name) {
+            if let b = bytes[name], b.expected > 0 {
+                let pct = Int(Double(b.written) / Double(b.expected) * 100)
+                return "Paused · \(pct)% · \(fmt.string(fromByteCount: b.written)) of \(fmt.string(fromByteCount: b.expected))"
+            }
+            return "Paused"
         }
         return "Downloading…"
     }
@@ -238,10 +342,30 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
         let config = URLSessionConfiguration.background(
             withIdentifier: "com.libane25.cinefinder.downloads")
         config.sessionSendsLaunchEvents = true
+        // NOTE: background sessions can be throttled by iOS when the app is
+        // suspended; that is the trade-off for downloads finishing in the
+        // background. Foreground we remove every discretionary limit we can.
         config.isDiscretionary = false
+        config.allowsCellularAccess = true
+        config.allowsExpensiveNetworkAccess = true
+        config.allowsConstrainedNetworkAccess = true
+        config.waitsForConnectivity = false
+        config.httpMaximumConnectionsPerHost = 4
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 7 * 24 * 3600
+        if #available(iOS 15.0, *) { config.multipathServiceType = .handover }
         session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         if let saved = UserDefaults.standard.dictionary(forKey: namesKey) as? [String: String] {
             for (k, v) in saved { if let id = Int(k) { names[id] = v } }
+        }
+        if let paused = UserDefaults.standard.dictionary(forKey: pausedKey) as? [String: [String]] {
+            for (name, meta) in paused {
+                pausedNames.insert(name)
+                let written = meta.count > 1 ? Int64(meta[1]) ?? 0 : 0
+                let expected = meta.count > 2 ? Int64(meta[2]) ?? -1 : -1
+                bytes[name] = (written, expected)
+                if expected > 0 { progress[name] = Double(written) / Double(expected) }
+            }
         }
         // Reconnect to downloads that kept running while app was away/killed.
         session.getAllTasks { [weak self] tasks in
@@ -304,14 +428,25 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
             lastError = "Not enough space for \(name): needs \(ByteCountFormatter.string(fromByteCount: totalBytesExpectedToWrite, countStyle: .file)), only \(Self.freeText()) free."
         }
         let now = Date()
-        if let last = lastPost[name], now.timeIntervalSince(last) < 0.5,
+        if let last = lastPost[name], now.timeIntervalSince(last) < 1.0,
            totalBytesExpectedToWrite <= 0 || totalBytesWritten < totalBytesExpectedToWrite {
-            // still record bytes, but throttle table reloads to ~2/sec
+            // Record bytes only; table reloads throttled to 1/sec so UI
+            // work never competes with the download itself.
             DispatchQueue.main.async { self.bytes[name] = (totalBytesWritten, totalBytesExpectedToWrite) }
             return
         }
         lastPost[name] = now
         DispatchQueue.main.async {
+            if let prev = self.speedSamples[name] {
+                let dt = now.timeIntervalSince(prev.date)
+                if dt > 0.2 {
+                    let inst = Double(max(0, totalBytesWritten - prev.bytes)) / dt / 1_000_000
+                    let smoothed = prev.mbps > 0 ? prev.mbps * 0.6 + inst * 0.4 : inst
+                    self.speedSamples[name] = (now, totalBytesWritten, smoothed)
+                }
+            } else {
+                self.speedSamples[name] = (now, totalBytesWritten, 0)
+            }
             self.bytes[name] = (totalBytesWritten, totalBytesExpectedToWrite)
             if totalBytesExpectedToWrite > 0 {
                 self.progress[name] = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
@@ -333,7 +468,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
         guard fm.fileExists(atPath: location.path), tempSize > 0 else {
             lastError = "Could not save \(name): downloaded temp file missing or empty (\(tempSize) bytes) at \(location.path). Free space: \(Self.freeText())."
             DispatchQueue.main.async {
-                self.progress[name] = nil; self.bytes[name] = nil; self.lastPost[name] = nil
+                self.progress[name] = nil; self.bytes[name] = nil; self.lastPost[name] = nil; self.speedSamples[name] = nil; self.pausedNames.remove(name)
                 NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
             }
             return
@@ -391,7 +526,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
             lastError = "Could not save \(name) (\(ByteCountFormatter.string(fromByteCount: Int64(tempSize), countStyle: .file))). Downloads writable: \(writable). Free space: \(Self.freeText()). Attempts: " + errors.joined(separator: " | ")
         }
         DispatchQueue.main.async {
-            self.progress[name] = nil; self.bytes[name] = nil; self.lastPost[name] = nil
+            self.progress[name] = nil; self.bytes[name] = nil; self.lastPost[name] = nil; self.speedSamples[name] = nil; self.pausedNames.remove(name)
             NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
         }
     }
@@ -400,11 +535,16 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
         guard let error = error else { return }
         let name = names[task.taskIdentifier] ?? task.taskDescription ?? "Download"
         names[task.taskIdentifier] = nil; persistNames()
-        if (error as NSError).code != NSURLErrorCancelled {
+        let wasPausing = pausingNames.remove(name) != nil
+        let wasCancelling = cancellingNames.remove(name) != nil
+        if (error as NSError).code != NSURLErrorCancelled, !wasPausing, !wasCancelling {
             lastError = "\(name) failed: \(Self.errorDetail(error)) Free space: \(Self.freeText())."
         }
         DispatchQueue.main.async {
-            self.progress[name] = nil; self.bytes[name] = nil; self.lastPost[name] = nil
+            if !wasPausing {
+                self.progress[name] = nil; self.bytes[name] = nil
+            }
+            self.lastPost[name] = nil; self.speedSamples[name] = nil
             NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
         }
     }
@@ -521,6 +661,69 @@ final class LiveViewController: UITableViewController, UIDocumentPickerDelegate 
             cell.accessoryType = .disclosureIndicator
         }
         return cell
+    }
+    private func downloadControls(name: String) -> UIView {
+        let paused = DownloadManager.shared.isPaused(name)
+        let pauseBtn = UIButton(type: .system)
+        pauseBtn.setImage(UIImage(systemName: paused ? "play.circle.fill" : "pause.circle.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
+        pauseBtn.tintColor = Theme.accent
+        pauseBtn.accessibilityLabel = paused ? "Resume download" : "Pause download"
+        pauseBtn.addAction(UIAction { _ in
+            if paused { DownloadManager.shared.resume(name: name) }
+            else { DownloadManager.shared.pause(name: name) }
+        }, for: .touchUpInside)
+        let cancelBtn = UIButton(type: .system)
+        cancelBtn.setImage(UIImage(systemName: "xmark.circle.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
+        cancelBtn.tintColor = .systemRed
+        cancelBtn.accessibilityLabel = "Cancel download"
+        cancelBtn.addAction(UIAction { [weak self] _ in self?.confirmCancel(name: name) },
+                            for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [pauseBtn, cancelBtn])
+        stack.axis = .horizontal; stack.spacing = 14
+        stack.frame = CGRect(x: 0, y: 0, width: 84, height: 44)
+        return stack
+    }
+    private func confirmCancel(name: String) {
+        let a = UIAlertController(title: "Cancel download?",
+            message: "\(name) will stop and its partial data will be removed.",
+            preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "Cancel Download", style: .destructive) { _ in
+            DownloadManager.shared.cancel(name: name)
+        })
+        a.addAction(UIAlertAction(title: "Keep Downloading", style: .cancel))
+        present(a, animated: true)
+    }
+    override func tableView(_ t: UITableView,
+                            trailingSwipeActionsConfigurationForRowAt ip: IndexPath)
+        -> UISwipeActionsConfiguration? {
+        if Section(rawValue: ip.section) == .active, ip.row < active.count {
+            let name = active[ip.row]
+            let paused = DownloadManager.shared.isPaused(name)
+            let pause = UIContextualAction(style: .normal,
+                                           title: paused ? "Resume" : "Pause") { _, _, done in
+                if paused { DownloadManager.shared.resume(name: name) }
+                else { DownloadManager.shared.pause(name: name) }
+                done(true)
+            }
+            pause.backgroundColor = Theme.accent
+            let cancel = UIContextualAction(style: .destructive, title: "Cancel") {
+                [weak self] _, _, done in
+                self?.confirmCancel(name: name); done(true)
+            }
+            return UISwipeActionsConfiguration(actions: [cancel, pause])
+        }
+        if Section(rawValue: ip.section) == .completed, ip.row < files.count {
+            let file = files[ip.row]
+            let delete = UIContextualAction(style: .destructive, title: "Delete") {
+                [weak self] _, _, done in
+                try? FileManager.default.removeItem(at: file)
+                self?.tableView.reloadData(); done(true)
+            }
+            return UISwipeActionsConfiguration(actions: [delete])
+        }
+        return nil
     }
     override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
         let list = PlaylistStore.shared.playlists
@@ -695,6 +898,69 @@ final class ChannelListViewController: UITableViewController, UISearchResultsUpd
         }
         return cell
     }
+    private func downloadControls(name: String) -> UIView {
+        let paused = DownloadManager.shared.isPaused(name)
+        let pauseBtn = UIButton(type: .system)
+        pauseBtn.setImage(UIImage(systemName: paused ? "play.circle.fill" : "pause.circle.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
+        pauseBtn.tintColor = Theme.accent
+        pauseBtn.accessibilityLabel = paused ? "Resume download" : "Pause download"
+        pauseBtn.addAction(UIAction { _ in
+            if paused { DownloadManager.shared.resume(name: name) }
+            else { DownloadManager.shared.pause(name: name) }
+        }, for: .touchUpInside)
+        let cancelBtn = UIButton(type: .system)
+        cancelBtn.setImage(UIImage(systemName: "xmark.circle.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
+        cancelBtn.tintColor = .systemRed
+        cancelBtn.accessibilityLabel = "Cancel download"
+        cancelBtn.addAction(UIAction { [weak self] _ in self?.confirmCancel(name: name) },
+                            for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [pauseBtn, cancelBtn])
+        stack.axis = .horizontal; stack.spacing = 14
+        stack.frame = CGRect(x: 0, y: 0, width: 84, height: 44)
+        return stack
+    }
+    private func confirmCancel(name: String) {
+        let a = UIAlertController(title: "Cancel download?",
+            message: "\(name) will stop and its partial data will be removed.",
+            preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "Cancel Download", style: .destructive) { _ in
+            DownloadManager.shared.cancel(name: name)
+        })
+        a.addAction(UIAlertAction(title: "Keep Downloading", style: .cancel))
+        present(a, animated: true)
+    }
+    override func tableView(_ t: UITableView,
+                            trailingSwipeActionsConfigurationForRowAt ip: IndexPath)
+        -> UISwipeActionsConfiguration? {
+        if Section(rawValue: ip.section) == .active, ip.row < active.count {
+            let name = active[ip.row]
+            let paused = DownloadManager.shared.isPaused(name)
+            let pause = UIContextualAction(style: .normal,
+                                           title: paused ? "Resume" : "Pause") { _, _, done in
+                if paused { DownloadManager.shared.resume(name: name) }
+                else { DownloadManager.shared.pause(name: name) }
+                done(true)
+            }
+            pause.backgroundColor = Theme.accent
+            let cancel = UIContextualAction(style: .destructive, title: "Cancel") {
+                [weak self] _, _, done in
+                self?.confirmCancel(name: name); done(true)
+            }
+            return UISwipeActionsConfiguration(actions: [cancel, pause])
+        }
+        if Section(rawValue: ip.section) == .completed, ip.row < files.count {
+            let file = files[ip.row]
+            let delete = UIContextualAction(style: .destructive, title: "Delete") {
+                [weak self] _, _, done in
+                try? FileManager.default.removeItem(at: file)
+                self?.tableView.reloadData(); done(true)
+            }
+            return UISwipeActionsConfiguration(actions: [delete])
+        }
+        return nil
+    }
     override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
         let ch = filtered[ip.row]
         guard let url = URL(string: ch.url) else { return }
@@ -764,6 +1030,69 @@ final class RemoteListViewController: UITableViewController {
             }
         }
         return cell
+    }
+    private func downloadControls(name: String) -> UIView {
+        let paused = DownloadManager.shared.isPaused(name)
+        let pauseBtn = UIButton(type: .system)
+        pauseBtn.setImage(UIImage(systemName: paused ? "play.circle.fill" : "pause.circle.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
+        pauseBtn.tintColor = Theme.accent
+        pauseBtn.accessibilityLabel = paused ? "Resume download" : "Pause download"
+        pauseBtn.addAction(UIAction { _ in
+            if paused { DownloadManager.shared.resume(name: name) }
+            else { DownloadManager.shared.pause(name: name) }
+        }, for: .touchUpInside)
+        let cancelBtn = UIButton(type: .system)
+        cancelBtn.setImage(UIImage(systemName: "xmark.circle.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
+        cancelBtn.tintColor = .systemRed
+        cancelBtn.accessibilityLabel = "Cancel download"
+        cancelBtn.addAction(UIAction { [weak self] _ in self?.confirmCancel(name: name) },
+                            for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [pauseBtn, cancelBtn])
+        stack.axis = .horizontal; stack.spacing = 14
+        stack.frame = CGRect(x: 0, y: 0, width: 84, height: 44)
+        return stack
+    }
+    private func confirmCancel(name: String) {
+        let a = UIAlertController(title: "Cancel download?",
+            message: "\(name) will stop and its partial data will be removed.",
+            preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "Cancel Download", style: .destructive) { _ in
+            DownloadManager.shared.cancel(name: name)
+        })
+        a.addAction(UIAlertAction(title: "Keep Downloading", style: .cancel))
+        present(a, animated: true)
+    }
+    override func tableView(_ t: UITableView,
+                            trailingSwipeActionsConfigurationForRowAt ip: IndexPath)
+        -> UISwipeActionsConfiguration? {
+        if Section(rawValue: ip.section) == .active, ip.row < active.count {
+            let name = active[ip.row]
+            let paused = DownloadManager.shared.isPaused(name)
+            let pause = UIContextualAction(style: .normal,
+                                           title: paused ? "Resume" : "Pause") { _, _, done in
+                if paused { DownloadManager.shared.resume(name: name) }
+                else { DownloadManager.shared.pause(name: name) }
+                done(true)
+            }
+            pause.backgroundColor = Theme.accent
+            let cancel = UIContextualAction(style: .destructive, title: "Cancel") {
+                [weak self] _, _, done in
+                self?.confirmCancel(name: name); done(true)
+            }
+            return UISwipeActionsConfiguration(actions: [cancel, pause])
+        }
+        if Section(rawValue: ip.section) == .completed, ip.row < files.count {
+            let file = files[ip.row]
+            let delete = UIContextualAction(style: .destructive, title: "Delete") {
+                [weak self] _, _, done in
+                try? FileManager.default.removeItem(at: file)
+                self?.tableView.reloadData(); done(true)
+            }
+            return UISwipeActionsConfiguration(actions: [delete])
+        }
+        return nil
     }
     override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
         guard ip.row < items.count else { return }
@@ -1002,6 +1331,69 @@ final class SettingsViewController: UITableViewController {
         }
         return cell
     }
+    private func downloadControls(name: String) -> UIView {
+        let paused = DownloadManager.shared.isPaused(name)
+        let pauseBtn = UIButton(type: .system)
+        pauseBtn.setImage(UIImage(systemName: paused ? "play.circle.fill" : "pause.circle.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
+        pauseBtn.tintColor = Theme.accent
+        pauseBtn.accessibilityLabel = paused ? "Resume download" : "Pause download"
+        pauseBtn.addAction(UIAction { _ in
+            if paused { DownloadManager.shared.resume(name: name) }
+            else { DownloadManager.shared.pause(name: name) }
+        }, for: .touchUpInside)
+        let cancelBtn = UIButton(type: .system)
+        cancelBtn.setImage(UIImage(systemName: "xmark.circle.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
+        cancelBtn.tintColor = .systemRed
+        cancelBtn.accessibilityLabel = "Cancel download"
+        cancelBtn.addAction(UIAction { [weak self] _ in self?.confirmCancel(name: name) },
+                            for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [pauseBtn, cancelBtn])
+        stack.axis = .horizontal; stack.spacing = 14
+        stack.frame = CGRect(x: 0, y: 0, width: 84, height: 44)
+        return stack
+    }
+    private func confirmCancel(name: String) {
+        let a = UIAlertController(title: "Cancel download?",
+            message: "\(name) will stop and its partial data will be removed.",
+            preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "Cancel Download", style: .destructive) { _ in
+            DownloadManager.shared.cancel(name: name)
+        })
+        a.addAction(UIAlertAction(title: "Keep Downloading", style: .cancel))
+        present(a, animated: true)
+    }
+    override func tableView(_ t: UITableView,
+                            trailingSwipeActionsConfigurationForRowAt ip: IndexPath)
+        -> UISwipeActionsConfiguration? {
+        if Section(rawValue: ip.section) == .active, ip.row < active.count {
+            let name = active[ip.row]
+            let paused = DownloadManager.shared.isPaused(name)
+            let pause = UIContextualAction(style: .normal,
+                                           title: paused ? "Resume" : "Pause") { _, _, done in
+                if paused { DownloadManager.shared.resume(name: name) }
+                else { DownloadManager.shared.pause(name: name) }
+                done(true)
+            }
+            pause.backgroundColor = Theme.accent
+            let cancel = UIContextualAction(style: .destructive, title: "Cancel") {
+                [weak self] _, _, done in
+                self?.confirmCancel(name: name); done(true)
+            }
+            return UISwipeActionsConfiguration(actions: [cancel, pause])
+        }
+        if Section(rawValue: ip.section) == .completed, ip.row < files.count {
+            let file = files[ip.row]
+            let delete = UIContextualAction(style: .destructive, title: "Delete") {
+                [weak self] _, _, done in
+                try? FileManager.default.removeItem(at: file)
+                self?.tableView.reloadData(); done(true)
+            }
+            return UISwipeActionsConfiguration(actions: [delete])
+        }
+        return nil
+    }
     override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
         if ip.section == fields.count {
             let profiles = AppSettings.profiles
@@ -1144,6 +1536,7 @@ final class LibraryCell: UITableViewCell {
         titleLabel.text = nil
         subtitleLabel.text = nil
         accessoryType = .none
+        accessoryView = nil
     }
     func configure(title: String, subtitle: String?, poster: String?, titleColor: UIColor = .white,
                    multilineSubtitle: Bool = false) {
@@ -1314,6 +1707,69 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
         }
         return cell
     }
+    private func downloadControls(name: String) -> UIView {
+        let paused = DownloadManager.shared.isPaused(name)
+        let pauseBtn = UIButton(type: .system)
+        pauseBtn.setImage(UIImage(systemName: paused ? "play.circle.fill" : "pause.circle.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
+        pauseBtn.tintColor = Theme.accent
+        pauseBtn.accessibilityLabel = paused ? "Resume download" : "Pause download"
+        pauseBtn.addAction(UIAction { _ in
+            if paused { DownloadManager.shared.resume(name: name) }
+            else { DownloadManager.shared.pause(name: name) }
+        }, for: .touchUpInside)
+        let cancelBtn = UIButton(type: .system)
+        cancelBtn.setImage(UIImage(systemName: "xmark.circle.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
+        cancelBtn.tintColor = .systemRed
+        cancelBtn.accessibilityLabel = "Cancel download"
+        cancelBtn.addAction(UIAction { [weak self] _ in self?.confirmCancel(name: name) },
+                            for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [pauseBtn, cancelBtn])
+        stack.axis = .horizontal; stack.spacing = 14
+        stack.frame = CGRect(x: 0, y: 0, width: 84, height: 44)
+        return stack
+    }
+    private func confirmCancel(name: String) {
+        let a = UIAlertController(title: "Cancel download?",
+            message: "\(name) will stop and its partial data will be removed.",
+            preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "Cancel Download", style: .destructive) { _ in
+            DownloadManager.shared.cancel(name: name)
+        })
+        a.addAction(UIAlertAction(title: "Keep Downloading", style: .cancel))
+        present(a, animated: true)
+    }
+    override func tableView(_ t: UITableView,
+                            trailingSwipeActionsConfigurationForRowAt ip: IndexPath)
+        -> UISwipeActionsConfiguration? {
+        if Section(rawValue: ip.section) == .active, ip.row < active.count {
+            let name = active[ip.row]
+            let paused = DownloadManager.shared.isPaused(name)
+            let pause = UIContextualAction(style: .normal,
+                                           title: paused ? "Resume" : "Pause") { _, _, done in
+                if paused { DownloadManager.shared.resume(name: name) }
+                else { DownloadManager.shared.pause(name: name) }
+                done(true)
+            }
+            pause.backgroundColor = Theme.accent
+            let cancel = UIContextualAction(style: .destructive, title: "Cancel") {
+                [weak self] _, _, done in
+                self?.confirmCancel(name: name); done(true)
+            }
+            return UISwipeActionsConfiguration(actions: [cancel, pause])
+        }
+        if Section(rawValue: ip.section) == .completed, ip.row < files.count {
+            let file = files[ip.row]
+            let delete = UIContextualAction(style: .destructive, title: "Delete") {
+                [weak self] _, _, done in
+                try? FileManager.default.removeItem(at: file)
+                self?.tableView.reloadData(); done(true)
+            }
+            return UISwipeActionsConfiguration(actions: [delete])
+        }
+        return nil
+    }
     override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
         switch Section(rawValue: ip.section) {
         case .continueWatching:
@@ -1435,9 +1891,7 @@ final class DownloadsViewController: UITableViewController {
         DispatchQueue.global(qos: .utility).async { DownloadManager.shared.recoverOrphans() }
         tableView.reloadData()
     }
-    private var active: [(key: String, value: Double)] {
-        DownloadManager.shared.progress.sorted { $0.key < $1.key }
-    }
+    private var active: [String] { DownloadManager.shared.activeNames }
     private var files: [URL] { FileStore.files(in: "Downloads") }
     override func numberOfSections(in t: UITableView) -> Int { Section.allCases.count }
     override func tableView(_ t: UITableView, titleForHeaderInSection s: Int) -> String? {
@@ -1463,6 +1917,7 @@ final class DownloadsViewController: UITableViewController {
         switch Section(rawValue: ip.section) {
         case .active:
             if active.isEmpty {
+                cell.accessoryView = nil
                 if let err = DownloadManager.shared.lastError {
                     cell.configure(title: "Last download problem (tap for details)",
                                    subtitle: err, poster: nil,
@@ -1474,12 +1929,14 @@ final class DownloadsViewController: UITableViewController {
                                    poster: nil, titleColor: Theme.secondary)
                 }
             } else {
-                let name = active[ip.row].key
+                let name = active[ip.row]
                 cell.configure(title: name,
                                subtitle: DownloadManager.shared.progressText(name),
                                poster: PosterLookup.poster(forFilename: name))
+                cell.accessoryView = downloadControls(name: name)
             }
         case .completed:
+            cell.accessoryView = nil
             if files.isEmpty {
                 cell.configure(title: "Nothing downloaded yet.",
                                subtitle: "Use the download icon on a direct stream.",
@@ -1495,6 +1952,69 @@ final class DownloadsViewController: UITableViewController {
             break
         }
         return cell
+    }
+    private func downloadControls(name: String) -> UIView {
+        let paused = DownloadManager.shared.isPaused(name)
+        let pauseBtn = UIButton(type: .system)
+        pauseBtn.setImage(UIImage(systemName: paused ? "play.circle.fill" : "pause.circle.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
+        pauseBtn.tintColor = Theme.accent
+        pauseBtn.accessibilityLabel = paused ? "Resume download" : "Pause download"
+        pauseBtn.addAction(UIAction { _ in
+            if paused { DownloadManager.shared.resume(name: name) }
+            else { DownloadManager.shared.pause(name: name) }
+        }, for: .touchUpInside)
+        let cancelBtn = UIButton(type: .system)
+        cancelBtn.setImage(UIImage(systemName: "xmark.circle.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
+        cancelBtn.tintColor = .systemRed
+        cancelBtn.accessibilityLabel = "Cancel download"
+        cancelBtn.addAction(UIAction { [weak self] _ in self?.confirmCancel(name: name) },
+                            for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [pauseBtn, cancelBtn])
+        stack.axis = .horizontal; stack.spacing = 14
+        stack.frame = CGRect(x: 0, y: 0, width: 84, height: 44)
+        return stack
+    }
+    private func confirmCancel(name: String) {
+        let a = UIAlertController(title: "Cancel download?",
+            message: "\(name) will stop and its partial data will be removed.",
+            preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "Cancel Download", style: .destructive) { _ in
+            DownloadManager.shared.cancel(name: name)
+        })
+        a.addAction(UIAlertAction(title: "Keep Downloading", style: .cancel))
+        present(a, animated: true)
+    }
+    override func tableView(_ t: UITableView,
+                            trailingSwipeActionsConfigurationForRowAt ip: IndexPath)
+        -> UISwipeActionsConfiguration? {
+        if Section(rawValue: ip.section) == .active, ip.row < active.count {
+            let name = active[ip.row]
+            let paused = DownloadManager.shared.isPaused(name)
+            let pause = UIContextualAction(style: .normal,
+                                           title: paused ? "Resume" : "Pause") { _, _, done in
+                if paused { DownloadManager.shared.resume(name: name) }
+                else { DownloadManager.shared.pause(name: name) }
+                done(true)
+            }
+            pause.backgroundColor = Theme.accent
+            let cancel = UIContextualAction(style: .destructive, title: "Cancel") {
+                [weak self] _, _, done in
+                self?.confirmCancel(name: name); done(true)
+            }
+            return UISwipeActionsConfiguration(actions: [cancel, pause])
+        }
+        if Section(rawValue: ip.section) == .completed, ip.row < files.count {
+            let file = files[ip.row]
+            let delete = UIContextualAction(style: .destructive, title: "Delete") {
+                [weak self] _, _, done in
+                try? FileManager.default.removeItem(at: file)
+                self?.tableView.reloadData(); done(true)
+            }
+            return UISwipeActionsConfiguration(actions: [delete])
+        }
+        return nil
     }
     override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
         t.deselectRow(at: ip, animated: true)
@@ -1526,11 +2046,13 @@ final class DownloadsViewController: UITableViewController {
         }
     }
     override func tableView(_ t: UITableView, canEditRowAt ip: IndexPath) -> Bool {
-        Section(rawValue: ip.section) == .completed && ip.row < files.count
+        (Section(rawValue: ip.section) == .completed && ip.row < files.count)
+            || (Section(rawValue: ip.section) == .active && ip.row < active.count)
     }
     override func tableView(_ t: UITableView,
                             commit style: UITableViewCell.EditingStyle, forRowAt ip: IndexPath) {
-        guard style == .delete, ip.row < files.count else { return }
+        guard style == .delete, Section(rawValue: ip.section) == .completed,
+              ip.row < files.count else { return }
         try? FileManager.default.removeItem(at: files[ip.row])
         t.reloadData()
     }
