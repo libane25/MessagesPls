@@ -1,6 +1,5 @@
 import UIKit
 import AVKit
-import MediaPlayer
 import UniformTypeIdentifiers
 
 // MARK: - Playback progress / resume
@@ -81,7 +80,7 @@ func parseSRT(_ content: String) -> [SubtitleCue] {
     return cues
 }
 
-// MARK: - Player presenter (resume, subtitles, brightness & volume)
+// MARK: - Player presenter (resume + subtitle overlay)
 
 enum PlayerPresenter {
     private static var observer: Any?
@@ -97,139 +96,24 @@ enum PlayerPresenter {
         if let pos = ProgressStore.shared.position(for: key), pos > 10 {
             player.seek(to: CMTime(seconds: pos, preferredTimescale: 600))
         }
-
-        let overlay = vc.contentOverlayView ?? vc.view!
-        let subtitleLabel = UILabel()
-        subtitleLabel.numberOfLines = 0
-        subtitleLabel.textAlignment = .center
-        subtitleLabel.textColor = .white
-        subtitleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
-        subtitleLabel.backgroundColor = UIColor.black.withAlphaComponent(0.65)
-        subtitleLabel.layer.cornerRadius = 7
-        subtitleLabel.clipsToBounds = true
-        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        overlay.addSubview(subtitleLabel)
-        NSLayoutConstraint.activate([
-            subtitleLabel.leadingAnchor.constraint(equalTo: overlay.leadingAnchor, constant: 24),
-            subtitleLabel.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -24),
-            subtitleLabel.bottomAnchor.constraint(equalTo: overlay.bottomAnchor, constant: -62)
-        ])
-
-        // A compact glass control panel stays above the native AVPlayer controls.
-        let panel = UIStackView()
-        panel.axis = .vertical
-        panel.alignment = .fill
-        panel.spacing = 10
-        panel.backgroundColor = UIColor.black.withAlphaComponent(0.72)
-        panel.layer.cornerRadius = 14
-        panel.isLayoutMarginsRelativeArrangement = true
-        panel.layoutMargins = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
-        panel.translatesAutoresizingMaskIntoConstraints = false
-        overlay.addSubview(panel)
-        NSLayoutConstraint.activate([
-            panel.topAnchor.constraint(equalTo: overlay.safeAreaLayoutGuide.topAnchor, constant: 12),
-            panel.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -14),
-            panel.widthAnchor.constraint(equalToConstant: 224)
-        ])
-
-        let titleRow = UIStackView()
-        titleRow.axis = .horizontal
-        titleRow.alignment = .center
-        let panelTitle = UILabel()
-        panelTitle.text = "PLAYER"
-        panelTitle.textColor = .white
-        panelTitle.font = .systemFont(ofSize: 11, weight: .bold)
-        let hideButton = UIButton(type: .system)
-        hideButton.setImage(UIImage(systemName: "chevron.up"), for: .normal)
-        hideButton.tintColor = .white
-        titleRow.addArrangedSubview(panelTitle)
-        titleRow.addArrangedSubview(UIView())
-        titleRow.addArrangedSubview(hideButton)
-        panel.addArrangedSubview(titleRow)
-
-        let subtitleButton = UIButton(type: .system)
-        subtitleButton.contentHorizontalAlignment = .leading
-        subtitleButton.setTitle("  Subtitles: \(SubtitleStore.shared.label ?? "Off")", for: .normal)
-        subtitleButton.setImage(UIImage(systemName: "captions.bubble"), for: .normal)
-        subtitleButton.tintColor = .white
-        subtitleButton.setTitleColor(.white, for: .normal)
-        panel.addArrangedSubview(subtitleButton)
-
-        func sliderRow(icon: String, label: String, initial: Float,
-                       changed: @escaping (Float) -> Void) -> UIStackView {
-            let row = UIStackView()
-            row.axis = .horizontal
-            row.alignment = .center
-            row.spacing = 8
-            let image = UIImageView(image: UIImage(systemName: icon))
-            image.tintColor = .white
-            image.contentMode = .scaleAspectFit
-            image.widthAnchor.constraint(equalToConstant: 18).isActive = true
-            let slider = UISlider()
-            slider.minimumValue = 0
-            slider.maximumValue = 1
-            slider.value = initial
-            slider.minimumTrackTintColor = UIColor(red: 0.62, green: 0.48, blue: 1, alpha: 1)
-            slider.addAction(UIAction { _ in changed(slider.value) }, for: .valueChanged)
-            row.addArrangedSubview(image)
-            row.addArrangedSubview(slider)
-            return row
+        // Subtitle overlay
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.textAlignment = .center
+        label.textColor = .white
+        label.font = .systemFont(ofSize: 17, weight: .semibold)
+        label.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        label.layer.cornerRadius = 6
+        label.clipsToBounds = true
+        label.translatesAutoresizingMaskIntoConstraints = false
+        if let overlay = vc.contentOverlayView {
+            overlay.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: overlay.leadingAnchor, constant: 24),
+                label.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -24),
+                label.bottomAnchor.constraint(equalTo: overlay.bottomAnchor, constant: -56)
+            ])
         }
-
-        let brightness = sliderRow(icon: "sun.max.fill", label: "Brightness",
-                                   initial: Float(UIScreen.main.brightness)) { value in
-            UIScreen.main.brightness = CGFloat(value)
-        }
-        panel.addArrangedSubview(brightness)
-
-        let volumeRow = UIStackView()
-        volumeRow.axis = .horizontal
-        volumeRow.alignment = .center
-        volumeRow.spacing = 8
-        let volumeIcon = UIImageView(image: UIImage(systemName: "speaker.wave.2.fill"))
-        volumeIcon.tintColor = .white
-        volumeIcon.widthAnchor.constraint(equalToConstant: 18).isActive = true
-        let volumeView = MPVolumeView()
-        volumeView.showsRouteButton = false
-        volumeView.showsVolumeSlider = true
-        volumeView.setVolumeThumbImage(UIImage(systemName: "circle.fill"), for: .normal)
-        volumeView.tintColor = UIColor(red: 0.62, green: 0.48, blue: 1, alpha: 1)
-        if let nativeSlider = volumeView.subviews.compactMap({ $0 as? UISlider }).first {
-            nativeSlider.minimumTrackTintColor = UIColor(red: 0.62, green: 0.48, blue: 1, alpha: 1)
-        }
-        volumeRow.addArrangedSubview(volumeIcon)
-        volumeRow.addArrangedSubview(volumeView)
-        panel.addArrangedSubview(volumeRow)
-
-        let isExpanded = { panel.isHidden }
-        hideButton.addAction(UIAction { _ in
-            panel.isHidden = true
-        }, for: .touchUpInside)
-
-        let subtitleMenu = UIAlertController(title: "Subtitles", message: nil, preferredStyle: .actionSheet)
-        subtitleMenu.addAction(UIAlertAction(title: "Off", style: .default) { _ in
-            SubtitleStore.shared.cues = []
-            SubtitleStore.shared.label = nil
-            subtitleButton.setTitle("  Subtitles: Off", for: .normal)
-            subtitleLabel.text = nil
-            subtitleLabel.isHidden = true
-        })
-        if let language = SubtitleStore.shared.label, !SubtitleStore.shared.cues.isEmpty {
-            subtitleMenu.addAction(UIAlertAction(title: language.uppercased(), style: .default) { _ in
-                subtitleButton.setTitle("  Subtitles: \(language.uppercased())", for: .normal)
-            })
-        } else {
-            subtitleMenu.message = "Load a subtitle track from the title details page first."
-        }
-        subtitleMenu.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        subtitleButton.addAction(UIAction { _ in
-            if let popover = subtitleMenu.popoverPresentationController {
-                popover.sourceView = subtitleButton
-                popover.sourceRect = subtitleButton.bounds
-            }
-            vc.present(subtitleMenu, animated: true)
-        }, for: .touchUpInside)
-
         if let old = observer, let oldPlayer = observedPlayer {
             oldPlayer.removeTimeObserver(old)
         }
@@ -238,18 +122,17 @@ enum PlayerPresenter {
             forInterval: CMTime(seconds: 1, preferredTimescale: 2), queue: .main) { time in
             let seconds = time.seconds
             if seconds.isFinite {
-                subtitleLabel.text = SubtitleStore.shared.text(at: seconds)
-                subtitleLabel.isHidden = (subtitleLabel.text ?? "").isEmpty
+                label.text = SubtitleStore.shared.text(at: seconds)
+                label.isHidden = (label.text ?? "").isEmpty
                 if let item = player.currentItem {
-                    let duration = item.duration.seconds
-                    if duration.isFinite, duration > 0 {
+                    let dur = item.duration.seconds
+                    if dur.isFinite, dur > 0 {
                         ProgressStore.shared.save(key: key, title: title,
-                                                  seconds: seconds, duration: duration)
+                                                  seconds: seconds, duration: dur)
                     }
                 }
             }
         }
-        _ = isExpanded
         presenter.present(vc, animated: true) { player.play() }
     }
 }
