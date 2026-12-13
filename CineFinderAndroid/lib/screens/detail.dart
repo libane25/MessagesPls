@@ -490,8 +490,8 @@ class _DetailScreenState extends State<DetailScreen> {
                 tooltip: 'Download',
                 onPressed: () => _downloadStream(stream),
               )
-            : const Chip(
-                label: Text(stream.isHashOnly ? 'Debrid' : 'External', style: TextStyle(fontSize: 11)),
+            : Chip(
+                label: Text(stream.isHashOnly ? 'Debrid' : 'External', style: const TextStyle(fontSize: 11)),
                 visualDensity: VisualDensity.compact,
               ),
         onTap: () => _playStream(stream),
