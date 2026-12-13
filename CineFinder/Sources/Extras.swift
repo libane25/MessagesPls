@@ -49,6 +49,16 @@ final class SubtitleStore {
     static let shared = SubtitleStore()
     var cues: [SubtitleCue] = []
     var label: String?
+    var enabled: Bool {
+        get { UserDefaults.standard.object(forKey: "CineFinder.subtitlesEnabled") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "CineFinder.subtitlesEnabled") }
+    }
+    func load(content: String, label: String) -> Bool {
+        let parsed = parseSRT(content)
+        guard !parsed.isEmpty else { return false }
+        cues = parsed; self.label = label; enabled = true
+        return true
+    }
     var delay: Double {
         get { UserDefaults.standard.double(forKey: "CineFinder.subtitleDelay") }
         set { UserDefaults.standard.set(newValue, forKey: "CineFinder.subtitleDelay") }
@@ -69,6 +79,9 @@ func parseSRT(_ content: String) -> [SubtitleCue] {
     func time(_ s: String) -> Double {
         let parts = s.trimmingCharacters(in: .whitespaces)
             .replacingOccurrences(of: ",", with: ".").split(separator: ":")
+        if parts.count == 2, let m = Double(parts[0]), let sec = Double(parts[1]) {
+            return m * 60 + sec   // WebVTT mm:ss.mmm
+        }
         guard parts.count == 3, let h = Double(parts[0]),
               let m = Double(parts[1]), let sec = Double(parts[2]) else { return 0 }
         return h * 3600 + m * 60 + sec
@@ -85,7 +98,7 @@ func parseSRT(_ content: String) -> [SubtitleCue] {
             .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.isEmpty {
-            cues.append(SubtitleCue(start: time(times[0]), end: time(times[1]), text: text))
+            cues.append(SubtitleCue(start: time(times[0]), end: time(String(times[1].split(separator: " ").first ?? "")), text: text))
         }
     }
     return cues
@@ -140,6 +153,19 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
     private var session: URLSession!
     private var names: [Int: String] = [:]
     var progress: [String: Double] = [:]   // filename -> 0...1
+    var bytes: [String: (written: Int64, expected: Int64)] = [:]
+    private var lastPost: [String: Date] = [:]
+    func progressText(_ name: String) -> String {
+        let fmt = ByteCountFormatter(); fmt.countStyle = .file
+        if let b = bytes[name], b.expected > 0 {
+            let pct = Int(Double(b.written) / Double(b.expected) * 100)
+            return "Downloading… \(pct)% · \(fmt.string(fromByteCount: b.written)) of \(fmt.string(fromByteCount: b.expected))"
+        }
+        if let b = bytes[name], b.written > 0 {
+            return "Downloading… \(fmt.string(fromByteCount: b.written)) so far"
+        }
+        return "Downloading…"
+    }
     private override init() {
         super.init()
         session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
@@ -151,6 +177,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
             fileName += ".\(ext)"
         }
         progress[fileName] = 0
+        bytes[fileName] = (0, -1)
         let task = session.downloadTask(with: url)
         names[task.taskIdentifier] = fileName
         task.resume()
@@ -159,10 +186,20 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
                     totalBytesExpectedToWrite: Int64) {
-        guard let name = names[downloadTask.taskIdentifier],
-              totalBytesExpectedToWrite > 0 else { return }
+        guard let name = names[downloadTask.taskIdentifier] else { return }
+        let now = Date()
+        if let last = lastPost[name], now.timeIntervalSince(last) < 0.5,
+           totalBytesExpectedToWrite <= 0 || totalBytesWritten < totalBytesExpectedToWrite {
+            // still record bytes, but throttle table reloads to ~2/sec
+            DispatchQueue.main.async { self.bytes[name] = (totalBytesWritten, totalBytesExpectedToWrite) }
+            return
+        }
+        lastPost[name] = now
         DispatchQueue.main.async {
-            self.progress[name] = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+            self.bytes[name] = (totalBytesWritten, totalBytesExpectedToWrite)
+            if totalBytesExpectedToWrite > 0 {
+                self.progress[name] = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+            }
             NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
         }
     }
@@ -173,7 +210,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
         try? FileManager.default.removeItem(at: dest)
         try? FileManager.default.moveItem(at: location, to: dest)
         DispatchQueue.main.async {
-            self.progress[name] = nil
+            self.progress[name] = nil; self.bytes[name] = nil; self.lastPost[name] = nil
             NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
         }
     }
@@ -181,7 +218,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
                     didCompleteWithError error: Error?) {
         guard error != nil, let name = names[task.taskIdentifier] else { return }
         DispatchQueue.main.async {
-            self.progress[name] = nil
+            self.progress[name] = nil; self.bytes[name] = nil; self.lastPost[name] = nil
             NotificationCenter.default.post(name: .cineDownloadsChanged, object: nil)
         }
     }
@@ -991,7 +1028,7 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
                 ? DownloadManager.shared.progress.sorted { $0.key < $1.key } : []
             if ip.row < active.count {
                 cell.textLabel?.text = active[ip.row].key
-                cell.detailTextLabel?.text = "Downloading… \(Int(active[ip.row].value * 100))%"
+                cell.detailTextLabel?.text = DownloadManager.shared.progressText(active[ip.row].key)
             } else if files.isEmpty && active.isEmpty {
                 empty(folder == "Local"
                       ? "Tap the folder icon to import video files (MP4/MOV/MKV and more)."
