@@ -1,26 +1,27 @@
 # CineFinder
 
-Native iOS movie and series discovery app for TrollStore, built around the Stremio add-on protocol.
+Native iOS movie and series discovery app for TrollStore, built around the Stremio add-on protocol. Swift + UIKit, dark theme, iOS 14+.
 
-## What this build includes
+## Features
 
-- **Cinemeta catalogue**: popular movies and series, title search, posters, IMDb ratings, release information and descriptions.
-- **Details pages**: movie/series metadata and IMDb identifiers.
-- **Provider manager**: add and remove Stremio-compatible HTTPS add-ons using their manifest URL.
-- **Stream discovery**: requests stream results from installed providers that declare support for the selected media type and IMDb ID prefix.
-- **Playback**: direct HTTP(S) stream URLs are handed to AVPlayer; HTTPS external provider URLs open in Safari view.
-- **Pagination**: catalogue pages load as you scroll.
+- **Catalogue-first home**: featured hero banner plus horizontal poster rows — Popular Movies, Popular Series, and Action/Comedy/Drama genre rows from Cinemeta, with posters, year and IMDb rating badges. Pull to refresh; error state with Retry.
+- **Search**: movies and series together, poster grid, pagination.
+- **Details**: backdrop + poster, rating, year, runtime, genres, description, cast/director, IMDb ID, favorite (heart) button.
+- **Series episodes**: season/episode list from Cinemeta metadata; selecting an episode loads its sources.
+- **Providers**: add Stremio-compatible providers by HTTPS manifest URL, list and remove them (Providers tab). Sources are grouped by provider name.
+- **Playback**: direct HTTP(S) video URLs play in the built-in AVPlayer; HTTPS external URLs open in Safari. Torrent (`infoHash`) and YouTube (`ytId`) streams show an unsupported message.
+- **Library**: favorites and watch history, stored locally.
+
+## Adding a provider
+
+Open the **Providers** tab, tap **+**, and paste the provider's HTTPS manifest URL (usually ending in `/manifest.json`). CineFinder checks that the manifest declares a `stream` resource, then queries it for titles you open. Only add providers and sources you are authorized to access — no providers are bundled, and the app does not bypass DRM, paywalls, or subscription checks.
 
 ## Build and install
 
-GitHub Actions builds an unsigned IPA. Download the `CineFinder-unsigned-IPA` artifact and install it with TrollStore.
+GitHub Actions (`.github/workflows/cinefinder-build.yml`, branch `cinefinder`) builds an unsigned IPA with XcodeGen. Download the `CineFinder-unsigned-IPA` artifact and install `CineFinder-unsigned.ipa` with TrollStore.
 
-## Provider and copyright notes
+## Limitations
 
-CineFinder implements the public Stremio add-on request pattern (manifest, catalog, meta, stream). Add only providers and sources you are authorized to access. The app does not defeat DRM, bypass paywalls or subscription checks, or extract protected media from websites. A provider returning a URL does not itself establish that you have rights to view or redistribute the content.
-
-## Current limitations
-
-- Cinemeta is the built-in catalogue. Stream providers must be added by the user; no third-party stream providers are bundled.
-- Direct HTTP(S) video URLs are supported by AVPlayer. Torrent, YouTube-specific, DRM-protected, and other specialized stream types are not implemented.
-- This build has not yet been tested on a physical iPhone.
+- Cinemeta is the built-in catalogue; stream providers must be added by the user.
+- No torrent, YouTube-specific, DRM-protected, or provider-authenticated stream support.
+- Catalogue decoding is tolerant of Cinemeta's mixed types (e.g. `year` as string) and skips individual malformed items instead of failing the whole list.
