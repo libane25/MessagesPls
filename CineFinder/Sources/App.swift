@@ -89,7 +89,7 @@ final class SearchViewController: UIViewController, UISearchBarDelegate, UITable
     override func viewDidLoad() {
         super.viewDidLoad(); title="CineFinder"; view.backgroundColor=UIColor(red:0.04,green:0.05,blue:0.07,alpha:1)
         navigationController?.navigationBar.prefersLargeTitles=true
-        search.placeholder="Search free, openly licensed films"; search.delegate=self; search.searchBarStyle=.minimal; search.barStyle=.black
+        search.placeholder="Search free, openly licensed films"; search.delegate=self; search.searchBarStyle = .minimal; search.barStyle = .black
         table.dataSource=self; table.delegate=self; table.register(UITableViewCell.self,forCellReuseIdentifier:"movie")
         table.tableHeaderView=search; view.addSubview(table); table.translatesAutoresizingMaskIntoConstraints=false
         NSLayoutConstraint.activate([table.topAnchor.constraint(equalTo:view.safeAreaLayoutGuide.topAnchor),table.leadingAnchor.constraint(equalTo:view.leadingAnchor),table.trailingAnchor.constraint(equalTo:view.trailingAnchor),table.bottomAnchor.constraint(equalTo:view.bottomAnchor)])
@@ -98,7 +98,7 @@ final class SearchViewController: UIViewController, UISearchBarDelegate, UITable
     }
     func message(_ text:String?) {
         guard let text=text else { table.backgroundView=nil; return }
-        let label=UILabel(); label.text=text; label.textColor=.secondaryLabel; label.textAlignment=.center; label.numberOfLines=0; table.backgroundView=label
+        let label=UILabel(); label.text=text; label.textColor = .secondaryLabel; label.textAlignment = .center; label.numberOfLines=0; table.backgroundView=label
     }
     func searchBarSearchButtonClicked(_ s:UISearchBar) {
         guard let q=s.text?.trimmingCharacters(in:.whitespacesAndNewlines), !q.isEmpty else{return}
@@ -108,7 +108,7 @@ final class SearchViewController: UIViewController, UISearchBarDelegate, UITable
     func tableView(_ t:UITableView,numberOfRowsInSection section:Int)->Int { movies.count }
     func tableView(_ t:UITableView,cellForRowAt i:IndexPath)->UITableViewCell {
         let cell=t.dequeueReusableCell(withIdentifier:"movie",for:i), m=movies[i.row]
-        var c=cell.defaultContentConfiguration(); c.text=m.title; c.secondaryText=[m.year,m.licence].compactMap{$0}.joined(separator:" · "); c.image=UIImage(systemName:"film"); c.imageProperties.tintColor=.systemTeal; cell.contentConfiguration=c; cell.accessoryType=.disclosureIndicator; return cell
+        var c=cell.defaultContentConfiguration(); c.text=m.title; c.secondaryText=[m.year,m.licence].compactMap{$0}.joined(separator:" · "); c.image=UIImage(systemName:"film"); c.imageProperties.tintColor = .systemTeal; cell.contentConfiguration=c; cell.accessoryType = .disclosureIndicator; return cell
     }
     func tableView(_ t:UITableView,didSelectRowAt i:IndexPath) {
         t.deselectRow(at:i,animated:true); let m=movies[i.row], p=AVPlayerViewController(); p.title=m.title; p.player=AVPlayer(url:m.url)
