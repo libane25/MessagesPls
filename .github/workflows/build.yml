@@ -5,32 +5,43 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: messagespls-rootless-build
+  cancel-in-progress: false
+
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Install build dependencies
         run: |
-          brew update
-          brew install make ldid xz
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang ldid libplist-dev libssl-dev libxml2-dev make perl python3 curl git
 
       - name: Install Theos
         run: |
-          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
           echo "$HOME/theos/bin" >> "$GITHUB_PATH"
 
       - name: Install iOS SDKs
         run: |
           git clone --depth 1 https://github.com/theos/sdks.git "$HOME/theos/sdks"
+          ls -la "$HOME/theos/sdks"
 
       - name: Build package
         run: |
           make clean
-          make package FINALPACKAGE=1
+          make package FINALPACKAGE=1 THEOS="$HOME/theos"
+          test -n "$(find packages -maxdepth 1 -name '*.deb' -print -quit)"
+          dpkg-deb --info packages/*.deb
 
       - name: Upload DEB
         uses: actions/upload-artifact@v4
