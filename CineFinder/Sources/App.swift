@@ -704,6 +704,16 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Theme.background
+        let brand = UIStackView()
+        brand.axis = .horizontal; brand.alignment = .center; brand.spacing = 7
+        let mark = makeLabel("T", size: 25, weight: .heavy, color: Theme.accent)
+        let homeTitle = makeLabel("Home", size: 21, weight: .bold, color: .white)
+        brand.addArrangedSubview(mark); brand.addArrangedSubview(homeTitle)
+        navigationItem.titleView = brand
+        navigationItem.largeTitleDisplayMode = .never
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            image: UIImage(systemName: "magnifyingglass"), style: .plain,
+            target: self, action: #selector(openSearch))
         table.backgroundColor = Theme.background
         table.separatorStyle = .none
         table.dataSource = self; table.delegate = self
@@ -739,6 +749,9 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         if !rows.isEmpty { rebuildLocalRows() }
+    }
+    @objc private func openSearch() {
+        tabBarController?.selectedIndex = 1
     }
     private func rebuildLocalRows() {
         rows.removeAll { $0.title == "Favorites" || $0.title == "Continue Exploring" }
@@ -1514,16 +1527,19 @@ final class DetailViewController: UIViewController {
                     let row = UIStackView(arrangedSubviews: [b])
                     row.axis = .horizontal; row.spacing = 8
                     let dl = UIButton(type: .system)
-                    dl.setTitle("⬇", for: .normal)
-                    dl.titleLabel?.font = .systemFont(ofSize: 20)
-                    dl.backgroundColor = Theme.card
-                    dl.layer.cornerRadius = 8
-                    dl.widthAnchor.constraint(equalToConstant: 52).isActive = true
-                    let name = self.item.name
+                    dl.setTitle("↓  Download", for: .normal)
+                    dl.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
+                    dl.setTitleColor(.white, for: .normal)
+                    dl.backgroundColor = Theme.accent
+                    dl.layer.cornerRadius = 9
+                    dl.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+                    dl.widthAnchor.constraint(greaterThanOrEqualToConstant: 92).isActive = true
+                    dl.accessibilityLabel = "Download for offline viewing"
+                    let name = self.item.name + (self.selectedEpisode.map { " - \($0.label)" } ?? "")
                     dl.addAction(UIAction { [weak self] _ in
                         DownloadManager.shared.start(url: dlURL, name: name)
-                        let a = UIAlertController(title: "Downloading",
-                            message: "Progress is in Library → Downloads.",
+                        let a = UIAlertController(title: "Download started",
+                            message: "Your file will be available in Library → Downloads when it finishes. Only direct downloadable video links are supported.",
                             preferredStyle: .alert)
                         a.addAction(UIAlertAction(title: "OK", style: .default))
                         self?.present(a, animated: true)
