@@ -2,6 +2,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../api.dart';
+import '../debrid_settings.dart';
 import '../store.dart';
 import '../widgets.dart';
 import 'detail.dart';
@@ -210,6 +211,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                 style: TextStyle(color: Colors.white.withValues(alpha: 0.7)),
               ),
               const SizedBox(height: 16),
+              const DebridSettingsCard(),
               Row(children: [
                 Expanded(
                   child: TextField(
