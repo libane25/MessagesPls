@@ -49,6 +49,17 @@ final class SubtitleStore {
     static let shared = SubtitleStore()
     var cues: [SubtitleCue] = []
     var label: String?
+    var delay: Double {
+        get { UserDefaults.standard.double(forKey: "CineFinder.subtitleDelay") }
+        set { UserDefaults.standard.set(newValue, forKey: "CineFinder.subtitleDelay") }
+    }
+    var fontSize: CGFloat {
+        get {
+            let v = UserDefaults.standard.double(forKey: "CineFinder.subtitleSize")
+            return v > 0 ? CGFloat(v) : 17
+        }
+        set { UserDefaults.standard.set(Double(newValue), forKey: "CineFinder.subtitleSize") }
+    }
     func text(at seconds: Double) -> String? {
         cues.first { seconds >= $0.start && seconds <= $0.end }?.text
     }
@@ -83,57 +94,20 @@ func parseSRT(_ content: String) -> [SubtitleCue] {
 // MARK: - Player presenter (resume + subtitle overlay)
 
 enum PlayerPresenter {
-    private static var observer: Any?
-    private static var observedPlayer: AVPlayer?
-
+    static let vlcExtensions: Set<String> = ["mkv", "avi", "wmv", "flv", "ts", "m2ts", "webm"]
     static func play(url: URL, title: String, from presenter: UIViewController,
                      resumeKey: String? = nil) {
-        let player = AVPlayer(url: url)
-        let vc = AVPlayerViewController()
-        vc.player = player
-        vc.title = title
         let key = resumeKey ?? url.absoluteString
-        if let pos = ProgressStore.shared.position(for: key), pos > 10 {
-            player.seek(to: CMTime(seconds: pos, preferredTimescale: 600))
+        let ext = url.pathExtension.lowercased()
+        #if canImport(VLCKit)
+        if vlcExtensions.contains(ext) {
+            presenter.present(VLCPlayerViewController(url: url, title: title, resumeKey: key),
+                              animated: true)
+            return
         }
-        // Subtitle overlay
-        let label = UILabel()
-        label.numberOfLines = 0
-        label.textAlignment = .center
-        label.textColor = .white
-        label.font = .systemFont(ofSize: 17, weight: .semibold)
-        label.backgroundColor = UIColor.black.withAlphaComponent(0.55)
-        label.layer.cornerRadius = 6
-        label.clipsToBounds = true
-        label.translatesAutoresizingMaskIntoConstraints = false
-        if let overlay = vc.contentOverlayView {
-            overlay.addSubview(label)
-            NSLayoutConstraint.activate([
-                label.leadingAnchor.constraint(equalTo: overlay.leadingAnchor, constant: 24),
-                label.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -24),
-                label.bottomAnchor.constraint(equalTo: overlay.bottomAnchor, constant: -56)
-            ])
-        }
-        if let old = observer, let oldPlayer = observedPlayer {
-            oldPlayer.removeTimeObserver(old)
-        }
-        observedPlayer = player
-        observer = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 1, preferredTimescale: 2), queue: .main) { time in
-            let seconds = time.seconds
-            if seconds.isFinite {
-                label.text = SubtitleStore.shared.text(at: seconds)
-                label.isHidden = (label.text ?? "").isEmpty
-                if let item = player.currentItem {
-                    let dur = item.duration.seconds
-                    if dur.isFinite, dur > 0 {
-                        ProgressStore.shared.save(key: key, title: title,
-                                                  seconds: seconds, duration: dur)
-                    }
-                }
-            }
-        }
-        presenter.present(vc, animated: true) { player.play() }
+        #endif
+        presenter.present(CinePlayerViewController(url: url, title: title, resumeKey: key),
+                          animated: true)
     }
 }
 
@@ -158,7 +132,7 @@ enum FileStore {
         let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
-    static let playableExtensions: Set<String> = ["mp4", "mov", "m4v", "m3u8"]
+    static let playableExtensions: Set<String> = ["mp4", "mov", "m4v", "m3u8", "mkv", "avi", "wmv", "flv", "ts", "m2ts", "webm"]
 }
 
 final class DownloadManager: NSObject, URLSessionDownloadDelegate {
@@ -224,6 +198,7 @@ struct Channel: Codable, Equatable {
     let url: String
     let logo: String?
     let group: String?
+    var tvgId: String?
 }
 
 struct Playlist: Codable, Equatable {
@@ -231,6 +206,7 @@ struct Playlist: Codable, Equatable {
     var name: String
     var sourceURL: String?
     var channels: [Channel]
+    var epgURL: String?
 }
 
 final class PlaylistStore {
@@ -257,6 +233,7 @@ func parseM3U(_ content: String) -> [Channel] {
     var pendingName: String?
     var pendingLogo: String?
     var pendingGroup: String?
+    var pendingTvgId: String?
     func attr(_ key: String, in line: String) -> String? {
         guard let r = line.range(of: "\(key)=\"") else { return nil }
         let rest = line[r.upperBound...]
@@ -269,6 +246,7 @@ func parseM3U(_ content: String) -> [Channel] {
         if line.hasPrefix("#EXTINF") {
             pendingLogo = attr("tvg-logo", in: line)
             pendingGroup = attr("group-title", in: line)
+            pendingTvgId = attr("tvg-id", in: line)
             if let comma = line.lastIndex(of: ",") {
                 pendingName = String(line[line.index(after: comma)...])
                     .trimmingCharacters(in: .whitespaces)
@@ -277,8 +255,9 @@ func parseM3U(_ content: String) -> [Channel] {
             }
         } else if !line.isEmpty, !line.hasPrefix("#") {
             let name = (pendingName?.isEmpty == false) ? pendingName! : line
-            channels.append(Channel(name: name, url: line, logo: pendingLogo, group: pendingGroup))
-            pendingName = nil; pendingLogo = nil; pendingGroup = nil
+            channels.append(Channel(name: name, url: line, logo: pendingLogo,
+                                    group: pendingGroup, tvgId: pendingTvgId))
+            pendingName = nil; pendingLogo = nil; pendingGroup = nil; pendingTvgId = nil
             if channels.count >= 20000 { break }
         }
     }
@@ -358,17 +337,25 @@ final class LiveViewController: UITableViewController, UIDocumentPickerDelegate 
             $0.placeholder = "https://…/playlist.m3u"
             $0.keyboardType = .URL; $0.autocapitalizationType = .none
         }
+        alert.addTextField {
+            $0.placeholder = "EPG XMLTV URL (optional)"
+            $0.keyboardType = .URL; $0.autocapitalizationType = .none
+        }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Add", style: .default) { [weak self] _ in
             guard let self = self,
                   let text = alert.textFields?[1].text?.trimmingCharacters(in: .whitespaces),
                   let url = URL(string: text) else { return }
             let name = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespaces)
-            self.fetchPlaylist(url: url, name: (name?.isEmpty == false) ? name! : (url.host ?? "Playlist"))
+            let epg = alert.textFields?.count ?? 0 > 2
+                ? alert.textFields?[2].text?.trimmingCharacters(in: .whitespaces) : nil
+            self.fetchPlaylist(url: url,
+                               name: (name?.isEmpty == false) ? name! : (url.host ?? "Playlist"),
+                               epgURL: (epg?.isEmpty == false) ? epg : nil)
         })
         present(alert, animated: true)
     }
-    private func fetchPlaylist(url: URL, name: String) {
+    private func fetchPlaylist(url: URL, name: String, epgURL: String? = nil) {
         let spinner = UIActivityIndicatorView(style: .large)
         spinner.center = view.center; spinner.startAnimating(); view.addSubview(spinner)
         URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
@@ -383,7 +370,8 @@ final class LiveViewController: UITableViewController, UIDocumentPickerDelegate 
                     } else {
                         PlaylistStore.shared.add(Playlist(
                             id: UUID().uuidString, name: name,
-                            sourceURL: url.absoluteString, channels: channels))
+                            sourceURL: url.absoluteString, channels: channels,
+                            epgURL: epgURL))
                         self.tableView.reloadData()
                     }
                 }
@@ -436,6 +424,18 @@ final class ChannelListViewController: UITableViewController, UISearchResultsUpd
         search.searchBar.placeholder = "Search \(playlist.channels.count) channels"
         navigationItem.searchController = search
         navigationItem.hidesSearchBarWhenScrolling = false
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "Guide", style: .plain, target: self, action: #selector(guideTapped))
+        if playlist.epgURL != nil,
+           EPGStore.shared.programmes(playlistID: playlist.id).isEmpty {
+            EPGStore.shared.fetch(playlist: playlist) { [weak self] _ in
+                self?.tableView.reloadData()
+            }
+        }
+    }
+    @objc private func guideTapped() {
+        navigationController?.pushViewController(
+            GuideViewController(playlist: playlist), animated: true)
     }
     func updateSearchResults(for searchController: UISearchController) {
         let q = (searchController.searchBar.text ?? "").lowercased()
@@ -452,7 +452,13 @@ final class ChannelListViewController: UITableViewController, UISearchResultsUpd
         let ch = filtered[ip.row]
         cell.textLabel?.text = ch.name
         cell.textLabel?.textColor = .white
-        cell.detailTextLabel?.text = ch.group
+        let guide = EPGStore.shared.nowNext(playlistID: playlist.id, channel: ch)
+        if let now = guide.now {
+            cell.detailTextLabel?.text = "▶ \(now.title)"
+                + (guide.next.map { "  ·  Next: \($0.title)" } ?? "")
+        } else {
+            cell.detailTextLabel?.text = ch.group
+        }
         cell.detailTextLabel?.textColor = Theme.secondary
         cell.imageView?.image = UIImage(systemName: "tv")
         cell.imageView?.tintColor = Theme.accent
@@ -690,6 +696,8 @@ final class SettingsViewController: UITableViewController {
                   ("plexToken", "X-Plex-Token", "Plex token", true)]),
         ("Trakt (read-only watchlist)", [("traktClientID", "Client ID", "Your Trakt app client ID", false),
                                          ("traktUsername", "Username", "Trakt username", false)]),
+        ("TMDB Catalogue (optional)", [("tmdbKey", "API Key / Read Token",
+                                         "Your TMDB v3 key or v4 read token", true)]),
         ("About", [])
     ]
     override func viewDidLoad() {
@@ -698,17 +706,60 @@ final class SettingsViewController: UITableViewController {
         view.backgroundColor = Theme.background
         tableView.backgroundColor = Theme.background
     }
-    override func numberOfSections(in t: UITableView) -> Int { fields.count }
+    override func numberOfSections(in t: UITableView) -> Int { fields.count + 2 }
     override func tableView(_ t: UITableView, titleForHeaderInSection s: Int) -> String? {
-        fields[s].section
+        if s == fields.count { return "Profiles" }
+        if s == fields.count + 1 { return "Privacy & Alerts" }
+        return fields[s].section
     }
     override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int {
-        fields[s].rows.isEmpty ? 1 : fields[s].rows.count
+        if s == fields.count { return AppSettings.profiles.count + 1 }
+        if s == fields.count + 1 { return 3 }
+        return fields[s].rows.isEmpty ? 1 : fields[s].rows.count
     }
     override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
         let cell = t.dequeueReusableCell(withIdentifier: "cell")
             ?? UITableViewCell(style: .value1, reuseIdentifier: "cell")
         cell.backgroundColor = Theme.background
+        cell.accessoryView = nil
+        if ip.section == fields.count {
+            let profiles = AppSettings.profiles
+            if ip.row < profiles.count {
+                let profile = profiles[ip.row]
+                cell.textLabel?.text = profile.name
+                cell.textLabel?.textColor = .white
+                cell.detailTextLabel?.text =
+                    profile.id == AppSettings.currentProfile.id ? "Active" : nil
+                cell.detailTextLabel?.textColor = Theme.secondary
+                cell.accessoryType =
+                    profile.id == AppSettings.currentProfile.id ? .checkmark : .none
+                let dot = UIView(frame: CGRect(x: 0, y: 0, width: 18, height: 18))
+                dot.backgroundColor = AppSettings.profileColors[
+                    profile.colorIndex % AppSettings.profileColors.count]
+                dot.layer.cornerRadius = 9
+                cell.accessoryView = dot
+            } else {
+                cell.textLabel?.text = "Add Profile"
+                cell.textLabel?.textColor = Theme.accent
+                cell.detailTextLabel?.text = nil
+                cell.accessoryType = .none
+            }
+            return cell
+        }
+        if ip.section == fields.count + 1 {
+            let rows = [
+                ("PIN Lock", AppSettings.hasPIN ? "On" : "Off"),
+                ("Kids Mode (hide Live TV & Providers)", AppSettings.kidsMode ? "On" : "Off"),
+                ("New Episode Notifications", AppSettings.notificationsOn ? "On" : "Off")
+            ]
+            cell.textLabel?.text = rows[ip.row].0
+            cell.textLabel?.textColor = .white
+            cell.textLabel?.numberOfLines = 0
+            cell.detailTextLabel?.text = rows[ip.row].1
+            cell.detailTextLabel?.textColor = Theme.secondary
+            cell.accessoryType = .disclosureIndicator
+            return cell
+        }
         let rows = fields[ip.section].rows
         if rows.isEmpty {
             cell.textLabel?.text = "CineFinder — catalogue via Cinemeta. Providers, playlists and servers are ones you add yourself. Credentials are stored on this device only."
@@ -729,6 +780,73 @@ final class SettingsViewController: UITableViewController {
         return cell
     }
     override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
+        if ip.section == fields.count {
+            let profiles = AppSettings.profiles
+            if ip.row < profiles.count {
+                AppSettings.selectProfile(profiles[ip.row])
+                tableView.reloadData()
+            } else {
+                let alert = UIAlertController(title: "New Profile", message: nil,
+                                              preferredStyle: .alert)
+                alert.addTextField { $0.placeholder = "Name" }
+                alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+                alert.addAction(UIAlertAction(title: "Add", style: .default) { [weak self] _ in
+                    let name = alert.textFields?.first?.text?
+                        .trimmingCharacters(in: .whitespaces) ?? ""
+                    if !name.isEmpty {
+                        AppSettings.addProfile(name: name)
+                        self?.tableView.reloadData()
+                    }
+                })
+                present(alert, animated: true)
+            }
+            return
+        }
+        if ip.section == fields.count + 1 {
+            switch ip.row {
+            case 0:
+                if AppSettings.hasPIN {
+                    let alert = UIAlertController(title: "PIN Lock", message: nil,
+                                                  preferredStyle: .actionSheet)
+                    alert.addAction(UIAlertAction(title: "Remove PIN", style: .destructive) {
+                        [weak self] _ in
+                        AppSettings.setPIN(nil)
+                        self?.tableView.reloadData()
+                    })
+                    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+                    alert.popoverPresentationController?.sourceView = view
+                    present(alert, animated: true)
+                } else {
+                    let alert = UIAlertController(title: "Set PIN",
+                        message: "4 digits. Asked on app open.", preferredStyle: .alert)
+                    alert.addTextField {
+                        $0.placeholder = "1234"; $0.keyboardType = .numberPad
+                        $0.isSecureTextEntry = true
+                    }
+                    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+                    alert.addAction(UIAlertAction(title: "Save", style: .default) {
+                        [weak self] _ in
+                        let pin = alert.textFields?.first?.text ?? ""
+                        if pin.count == 4, pin.allSatisfy({ $0.isNumber }) {
+                            AppSettings.setPIN(pin)
+                        }
+                        self?.tableView.reloadData()
+                    })
+                    present(alert, animated: true)
+                }
+            case 1:
+                AppSettings.kidsMode.toggle()
+                tableView.reloadData()
+            default:
+                AppSettings.notificationsOn.toggle()
+                if AppSettings.notificationsOn {
+                    EpisodeNotifier.requestPermission()
+                    EpisodeNotifier.checkFavorites()
+                }
+                tableView.reloadData()
+            }
+            return
+        }
         let rows = fields[ip.section].rows
         guard ip.row < rows.count else { return }
         let row = rows[ip.row]
@@ -876,7 +994,7 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
                 cell.detailTextLabel?.text = "Downloading… \(Int(active[ip.row].value * 100))%"
             } else if files.isEmpty && active.isEmpty {
                 empty(folder == "Local"
-                      ? "Tap the folder icon to import MP4/MOV files. (MKV is not supported by the built-in player.)"
+                      ? "Tap the folder icon to import video files (MP4/MOV/MKV and more)."
                       : "Downloaded direct-link streams will appear here for offline play.")
             } else if ip.row - active.count < files.count {
                 let file = files[ip.row - active.count]
@@ -922,7 +1040,7 @@ final class Library2ViewController: UITableViewController, UIDocumentPickerDeleg
                 PlayerPresenter.play(url: file, title: file.lastPathComponent, from: self)
             } else {
                 let a = UIAlertController(title: "Unsupported format",
-                    message: "The built-in player supports MP4/MOV/M4V/HLS. MKV files can't be played in this version.",
+                    message: "This file type is not supported by the player.",
                     preferredStyle: .alert)
                 a.addAction(UIAlertAction(title: "OK", style: .default))
                 present(a, animated: true)
