@@ -1,10 +1,9 @@
 /// Data models for CineFinder Android.
 ///
 /// Stream model note: [StreamItem] preserves `infoHash` / `fileIdx` /
-/// `sources` exactly as providers return them. This build only plays and
-/// downloads direct URL streams; hash-only streams are shown in the list
-/// marked unsupported/external so a torrent engine can be wired in later
-/// without changing the model or the UI.
+/// `sources` exactly as providers return them. Android can resolve hash-only
+/// streams through a connected debrid provider; direct URL playback remains
+/// unchanged.
 library;
 
 String? _s(dynamic v) => v == null ? null : v.toString();
@@ -171,9 +170,9 @@ class StreamItem {
   final String? title; // release name / description lines
   final String? description;
   final String? url; // direct playable URL, when present
-  final String? infoHash; // preserved for a future torrent engine
-  final int? fileIdx; // preserved for a future torrent engine
-  final List<String> sources; // tracker/source hints, preserved as-is
+  final String? infoHash; // torrent hash for Android debrid resolution
+  final int? fileIdx; // optional selected torrent file index
+  final List<String> sources; // tracker/source hints for magnet construction
   final Map<String, dynamic> behaviorHints;
 
   const StreamItem({
