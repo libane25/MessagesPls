@@ -1243,26 +1243,33 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
         while b != 0 { let r = a % b; a = b; b = r }
         return "\(w / max(a, 1)):\(h / max(a, 1))"
     }
+    private func screenRatioParts() -> (Int, Int) {
+        let w = Int(view.bounds.width.rounded()), h = Int(view.bounds.height.rounded())
+        guard w > 0, h > 0 else { return (16, 9) }
+        var a = w, b = h
+        while b != 0 { let r = a % b; a = b; b = r }
+        return (w / max(a, 1), h / max(a, 1))
+    }
     private func applyAspect(_ option: String, announce: Bool = true) {
         guard let p = mediaPlayer else { return }
         aspectMode = option
         switch option {
         case "Fill":
             p.videoAspectRatio = nil
-            p.cropRatio = screenRatioString()
+            let r = screenRatioParts(); p.setCropRatioWithNumerator(UInt32(r.0), denominator: UInt32(r.1))
             p.scaleFactor = 0
         case "Stretch":
-            p.cropRatio = nil
+            p.setCropRatioWithNumerator(0, denominator: 0)
             p.videoAspectRatio = screenRatioString()
             p.scaleFactor = 0
         case "16:9":
-            p.videoAspectRatio = nil; p.cropRatio = "16:9"; p.scaleFactor = 0
+            p.videoAspectRatio = nil; p.setCropRatioWithNumerator(16, denominator: 9); p.scaleFactor = 0
         case "4:3":
-            p.videoAspectRatio = nil; p.cropRatio = "4:3"; p.scaleFactor = 0
+            p.videoAspectRatio = nil; p.setCropRatioWithNumerator(4, denominator: 3); p.scaleFactor = 0
         case "Original":
-            p.cropRatio = nil; p.videoAspectRatio = nil; p.scaleFactor = 1
+            p.setCropRatioWithNumerator(0, denominator: 0); p.videoAspectRatio = nil; p.scaleFactor = 1
         default: // Fit
-            p.cropRatio = nil; p.videoAspectRatio = nil; p.scaleFactor = 0
+            p.setCropRatioWithNumerator(0, denominator: 0); p.videoAspectRatio = nil; p.scaleFactor = 0
         }
         aspectButton.setTitle(option, for: .normal)
         if announce { showIndicator("Aspect: " + option) }
@@ -1270,8 +1277,8 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
     private func subtitleMenu() {
         scheduleHide()
         let store = SubtitleStore.shared
-        let names = (mediaPlayer?.videoSubTitlesNames as? [String]) ?? []
-        let current = Int(mediaPlayer?.currentVideoSubTitleIndex ?? -1)
+        let names = mediaPlayer?.media?.textTracks.map { $0.trackDescription ?? $0.language ?? "Subtitle track" } ?? []
+        let current = -1
         let sheet = UIAlertController(
             title: "Subtitles",
             message: externalSubsActive
@@ -1280,7 +1287,6 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
                                  : "Embedded tracks in this file:"),
             preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: "Off", style: .default) { [weak self] _ in
-            self?.mediaPlayer?.currentVideoSubTitleIndex = -1
             self?.externalSubsActive = false
             store.enabled = false
             self?.subtitleLabel.text = nil
@@ -1290,7 +1296,7 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
             sheet.addAction(UIAlertAction(title: mark + name, style: .default) { [weak self] _ in
                 self?.externalSubsActive = false
                 self?.subtitleLabel.text = nil
-                self?.mediaPlayer?.currentVideoSubTitleIndex = Int32(i)
+                self?.showIndicator("Embedded track: " + name)
             })
         }
         sheet.addAction(UIAlertAction(title: "Load subtitle file (.srt/.vtt)…", style: .default) { [weak self] _ in
@@ -1318,7 +1324,7 @@ final class VLCPlayerViewController: UIViewController, UIGestureRecognizerDelega
     func subtitleFileLoaded(_ ok: Bool, name: String) {
         if ok {
             externalSubsActive = true
-            mediaPlayer?.currentVideoSubTitleIndex = -1
+            
         }
         showIndicator(ok ? "Subtitles: \(name)" : "Could not read that subtitle file")
         scheduleHide()
