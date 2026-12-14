@@ -137,6 +137,9 @@ class _DetailScreenState extends State<DetailScreen> {
           startPositionSec:
               cont?.streamUrl == stream.url ? cont!.positionSec : 0,
           subtitleOptions: _subtitleOptions,
+          episodes: _episodes,
+          providerName: stream.providerName,
+          streamQuality: stream.quality,
         ),
       ),
     );
@@ -435,7 +438,14 @@ class _DetailScreenState extends State<DetailScreen> {
                 label: Text('External', style: TextStyle(fontSize: 11)),
                 visualDensity: VisualDensity.compact,
               ),
-        onTap: () => _playStream(stream),
+        onTap: () {
+          final ep = _episodes
+              .where((e) => e.id == _selectedEpisodeId)
+              .firstOrNull;
+          _playStream(stream,
+              episodeLabel:
+                  ep == null ? null : 'S${ep.season} E${ep.number}');
+        },
       ),
     );
   }

@@ -11,6 +11,18 @@ import 'detail.dart';
 class SearchScreen extends StatefulWidget {
   const SearchScreen({super.key});
 
+  /// Interleave movie/series results, deduped by id.
+  static List<MetaItem> mergeResults(
+      List<MetaItem> movies, List<MetaItem> series) {
+    final seen = <String>{};
+    final merged = <MetaItem>[];
+    for (var i = 0; i < movies.length || i < series.length; i++) {
+      if (i < movies.length && seen.add(movies[i].id)) merged.add(movies[i]);
+      if (i < series.length && seen.add(series[i].id)) merged.add(series[i]);
+    }
+    return merged;
+  }
+
   @override
   State<SearchScreen> createState() => _SearchScreenState();
 }
@@ -35,6 +47,8 @@ class _SearchScreenState extends State<SearchScreen> {
   String _genre = 'All';
   String _query = '';
   int _gen = 0;
+  bool _searched = false;
+  String? _error;
 
   @override
   void dispose() {
@@ -51,42 +65,46 @@ class _SearchScreenState extends State<SearchScreen> {
     });
   }
 
+
   Future<void> _run() async {
     final gen = ++_gen;
     if (_query.isEmpty && _genre == 'All') {
-      setState(() => _results = []);
-      return;
-    }
-    setState(() => _loading = true);
-    try {
-      final both = await Future.wait([
-        Api.catalog('movie', 'top',
-            search: _query.isEmpty ? null : _query,
-            genre: _genre == 'All' ? null : _genre),
-        Api.catalog('series', 'top',
-            search: _query.isEmpty ? null : _query,
-            genre: _genre == 'All' ? null : _genre),
-      ]);
-      if (!mounted || gen != _gen) return;
-      final seen = <String>{};
-      final merged = <MetaItem>[];
-      // Interleave movie/series results.
-      for (var i = 0; i < both[0].length || i < both[1].length; i++) {
-        if (i < both[0].length && seen.add(both[0][i].id)) {
-          merged.add(both[0][i]);
-        }
-        if (i < both[1].length && seen.add(both[1][i].id)) {
-          merged.add(both[1][i]);
-        }
-      }
       setState(() {
-        _results = merged;
+        _results = [];
+        _searched = false;
+        _error = null;
         _loading = false;
       });
-    } catch (_) {
-      if (!mounted || gen != _gen) return;
-      setState(() => _loading = false);
+      return;
     }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    // Each catalogue fails independently: one bad request must not
+    // discard the other's results (that made search look empty).
+    var failures = 0;
+    Future<List<MetaItem>> fetch(String type) async {
+      try {
+        return await Api.catalog(type, 'top',
+            search: _query.isEmpty ? null : _query,
+            genre: _genre == 'All' ? null : _genre);
+      } catch (_) {
+        failures++;
+        return const [];
+      }
+    }
+
+    final both = await Future.wait([fetch('movie'), fetch('series')]);
+    if (!mounted || gen != _gen) return;
+    setState(() {
+      _results = SearchScreen.mergeResults(both[0], both[1]);
+      _loading = false;
+      _searched = true;
+      _error = failures == 2
+          ? 'Search failed — check your connection and try again.'
+          : null;
+    });
   }
 
   @override
@@ -101,6 +119,11 @@ class _SearchScreenState extends State<SearchScreen> {
           child: TextField(
             controller: _controller,
             onChanged: _onChanged,
+            onSubmitted: (value) {
+              _debounce?.cancel();
+              _query = value.trim();
+              _run();
+            },
             textInputAction: TextInputAction.search,
             decoration: InputDecoration(
               hintText: 'Search movies and series…',
@@ -142,11 +165,27 @@ class _SearchScreenState extends State<SearchScreen> {
           child: _loading
               ? const Center(child: CircularProgressIndicator(color: kAccent))
               : _results.isEmpty
-                  ? const EmptyState(
-                      icon: Icons.search,
-                      title: 'Find something to watch',
-                      message: 'Search by title, or pick a genre.',
-                    )
+                  ? _error != null
+                      ? EmptyState(
+                          icon: Icons.cloud_off_outlined,
+                          title: 'Search failed',
+                          message: _error!,
+                          action: FilledButton(
+                              onPressed: _run, child: const Text('Retry')),
+                        )
+                      : _searched
+                          ? EmptyState(
+                              icon: Icons.search_off_outlined,
+                              title: 'No results',
+                              message: _query.isEmpty
+                                  ? 'Nothing found in $_genre.'
+                                  : 'No movies or series match "$_query".',
+                            )
+                          : const EmptyState(
+                              icon: Icons.search,
+                              title: 'Find something to watch',
+                              message: 'Search by title, or pick a genre.',
+                            )
                   : GridView.builder(
                       padding: const EdgeInsets.fromLTRB(18, 18, 18, 120),
                       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(

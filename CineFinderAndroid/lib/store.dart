@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
+import 'playback_settings.dart';
 
 /// Local persistence: My List, history, Continue Watching, providers, M3U.
 class Store extends ChangeNotifier {
@@ -20,6 +21,10 @@ class Store extends ChangeNotifier {
   String m3uUrl = '';
   String aspectMode = 'Fit';
   String tvMode = 'auto'; // auto | on | off
+  String audioLanguage = 'en';
+  String subtitleLanguage = kNoLanguage;
+  bool autoplayNext = true;
+  int seekSeconds = 10;
 
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
@@ -35,6 +40,14 @@ class Store extends ChangeNotifier {
     aspectMode = _prefs.getString('aspectMode') ?? 'Fit';
     tvMode = _prefs.getString('tvMode') ?? 'auto';
     if (!const {'auto', 'on', 'off'}.contains(tvMode)) tvMode = 'auto';
+    audioLanguage = _prefs.getString('audioLanguage') ?? 'en';
+    if (!isValidLanguageCode(audioLanguage)) audioLanguage = 'en';
+    subtitleLanguage = _prefs.getString('subtitleLanguage') ?? kNoLanguage;
+    if (!isValidLanguageCode(subtitleLanguage, allowNone: true)) {
+      subtitleLanguage = kNoLanguage;
+    }
+    autoplayNext = _prefs.getBool('autoplayNext') ?? true;
+    seekSeconds = parseSeekSeconds(_prefs.getInt('seekSeconds'));
     ready = true;
     notifyListeners();
   }
@@ -139,6 +152,32 @@ class Store extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setAudioLanguage(String code) async {
+    if (!isValidLanguageCode(code)) return;
+    audioLanguage = code;
+    await _prefs.setString('audioLanguage', code);
+    notifyListeners();
+  }
+
+  Future<void> setSubtitleLanguage(String code) async {
+    if (!isValidLanguageCode(code, allowNone: true)) return;
+    subtitleLanguage = code;
+    await _prefs.setString('subtitleLanguage', code);
+    notifyListeners();
+  }
+
+  Future<void> setAutoplayNext(bool value) async {
+    autoplayNext = value;
+    await _prefs.setBool('autoplayNext', value);
+    notifyListeners();
+  }
+
+  Future<void> setSeekSeconds(int seconds) async {
+    seekSeconds = parseSeekSeconds(seconds);
+    await _prefs.setInt('seekSeconds', seekSeconds);
+    notifyListeners();
+  }
+
   /// Everything phone→TV import carries. Generic settings only —
   /// no account credentials are stored by the app.
   Map<String, dynamic> exportPayload() => {
@@ -149,7 +188,13 @@ class Store extends ChangeNotifier {
         'history': history.map((e) => e.toJson()).toList(),
         'continueWatching': continueWatching.map((e) => e.toJson()).toList(),
         'm3uUrl': m3uUrl,
-        'settings': {'aspectMode': aspectMode},
+        'settings': {
+          'aspectMode': aspectMode,
+          'audioLanguage': audioLanguage,
+          'subtitleLanguage': subtitleLanguage,
+          'autoplayNext': autoplayNext,
+          'seekSeconds': seekSeconds,
+        },
       };
 
   /// Merge an imported payload: union by id / manifest URL, newest
@@ -212,10 +257,25 @@ class Store extends ChangeNotifier {
       counts['liveTv'] = 1;
     }
     final settings = payload['settings'];
-    if (settings is Map &&
-        const {'Fit', 'Fill', 'Stretch', '16:9', '4:3'}
-            .contains(settings['aspectMode'])) {
-      await setAspectMode(settings['aspectMode'] as String);
+    if (settings is Map) {
+      if (const {'Fit', 'Fill', 'Stretch', '16:9', '4:3'}
+          .contains(settings['aspectMode'])) {
+        await setAspectMode(settings['aspectMode'] as String);
+      }
+      if (isValidLanguageCode(settings['audioLanguage']?.toString())) {
+        await setAudioLanguage(settings['audioLanguage'].toString());
+      }
+      if (isValidLanguageCode(settings['subtitleLanguage']?.toString(),
+          allowNone: true)) {
+        await setSubtitleLanguage(settings['subtitleLanguage'].toString());
+      }
+      if (settings['autoplayNext'] is bool) {
+        await setAutoplayNext(settings['autoplayNext'] as bool);
+      }
+      if (settings.containsKey('seekSeconds')) {
+        await setSeekSeconds(parseSeekSeconds(settings['seekSeconds'],
+            fallback: seekSeconds));
+      }
     }
 
     await _save('providers', providers.map((e) => e.toJson()).toList());

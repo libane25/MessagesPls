@@ -31,13 +31,13 @@ class Api {
     return jsonDecode(utf8.decode(res.bodyBytes));
   }
 
-  static Future<List<MetaItem>> catalog(
+  static String catalogUrl(
     String type,
     String catalogId, {
     String? genre,
     int skip = 0,
     String? search,
-  }) async {
+  }) {
     final extras = <String>[];
     if (search != null && search.isNotEmpty) {
       extras.add('search=${Uri.encodeComponent(search)}');
@@ -45,8 +45,18 @@ class Api {
     if (genre != null) extras.add('genre=${Uri.encodeComponent(genre)}');
     if (skip > 0) extras.add('skip=$skip');
     final suffix = extras.isEmpty ? '' : '/${extras.join('&')}';
-    final data =
-        await _getJson('$_cinemeta/catalog/$type/$catalogId$suffix.json');
+    return '$_cinemeta/catalog/$type/$catalogId$suffix.json';
+  }
+
+  static Future<List<MetaItem>> catalog(
+    String type,
+    String catalogId, {
+    String? genre,
+    int skip = 0,
+    String? search,
+  }) async {
+    final data = await _getJson(
+        catalogUrl(type, catalogId, genre: genre, skip: skip, search: search));
     final metasRaw = data is Map ? data['metas'] : null;
     final metas = metasRaw is List ? metasRaw : const [];
     return metas
@@ -130,6 +140,7 @@ class Api {
             return SubtitleOption(
               label: '${provider.name} · $lang',
               url: (s['url'] ?? '').toString(),
+              lang: lang,
             );
           })
           .where((s) => s.url.startsWith('http'))

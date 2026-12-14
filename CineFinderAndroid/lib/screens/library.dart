@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../backup.dart';
 import '../phone_import.dart';
+import '../playback_settings.dart';
 import '../tv.dart';
 import '../store.dart';
 import '../widgets.dart';
@@ -29,6 +30,60 @@ class LibraryScreen extends StatelessWidget {
       ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not open that file')));
     }
+  }
+
+  Widget _languageTile(
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    required String value,
+    required bool allowNone,
+    required Future<void> Function(String) onPick,
+  }) {
+    return ListTile(
+      leading: Icon(icon),
+      title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
+      subtitle: Text(languageLabel(value)),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: kSurface,
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
+        builder: (ctx) => SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              ListTile(
+                  title: Text(title,
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w800, fontSize: 18))),
+              if (allowNone)
+                ListTile(
+                  title: const Text('None'),
+                  trailing: value == kNoLanguage
+                      ? const Icon(Icons.check)
+                      : null,
+                  onTap: () {
+                    onPick(kNoLanguage);
+                    Navigator.pop(ctx);
+                  },
+                ),
+              for (final lang in kLanguages)
+                ListTile(
+                  title: Text(lang.label),
+                  trailing:
+                      value == lang.code ? const Icon(Icons.check) : null,
+                  onTap: () {
+                    onPick(lang.code);
+                    Navigator.pop(ctx);
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -169,6 +224,72 @@ class LibraryScreen extends StatelessWidget {
                         ],
                       ),
                     ),
+                    _languageTile(
+                      context,
+                      icon: Icons.audiotrack_outlined,
+                      title: 'Preferred audio language',
+                      value: store.audioLanguage,
+                      allowNone: false,
+                      onPick: store.setAudioLanguage,
+                    ),
+                    _languageTile(
+                      context,
+                      icon: Icons.subtitles_outlined,
+                      title: 'Preferred subtitle language',
+                      value: store.subtitleLanguage,
+                      allowNone: true,
+                      onPick: store.setSubtitleLanguage,
+                    ),
+                    SwitchListTile(
+                      secondary: const Icon(Icons.skip_next_outlined),
+                      title: const Text('Auto-play next episode'),
+                      subtitle: const Text(
+                          'Countdown at episode end; cancel any time'),
+                      value: store.autoplayNext,
+                      onChanged: store.setAutoplayNext,
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(children: [
+                            const Icon(Icons.fast_forward_outlined),
+                            const SizedBox(width: 16),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text('Seek duration',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: 16)),
+                                  const SizedBox(height: 2),
+                                  Text('Double-tap and TV remote seek',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                          fontSize: 13,
+                                          color: Colors.white
+                                              .withValues(alpha: 0.6))),
+                                ],
+                              ),
+                            ),
+                          ]),
+                          const SizedBox(height: 12),
+                          SegmentedButton<int>(
+                            segments: [
+                              for (final sec in kSeekOptions)
+                                ButtonSegment(
+                                    value: sec, label: Text('${sec}s')),
+                            ],
+                            selected: {store.seekSeconds},
+                            onSelectionChanged: (sel) =>
+                                store.setSeekSeconds(sel.first),
+                          ),
+                        ],
+                      ),
+                    ),
                     ListTile(
                       leading: const Icon(Icons.qr_code_2_outlined),
                       title: const Text('Receive from phone'),
@@ -249,7 +370,7 @@ class LibraryScreen extends StatelessWidget {
                     const ListTile(
                       leading: Icon(Icons.info_outline),
                       title: Text('CineFinder for Android'),
-                      subtitle: Text('Version 1.2.1 · Catalogue by Cinemeta · '
+                      subtitle: Text('Version 1.3.0 · Catalogue by Cinemeta · '
                           'Streams come from providers you add.'),
                     ),
                   ]),

@@ -266,7 +266,8 @@ class StreamItem {
 class SubtitleOption {
   final String label;
   final String url;
-  const SubtitleOption({required this.label, required this.url});
+  final String? lang;
+  const SubtitleOption({required this.label, required this.url, this.lang});
 }
 
 class ContinueEntry {

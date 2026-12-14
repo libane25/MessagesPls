@@ -10,7 +10,9 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../api.dart';
 import '../models.dart';
+import '../playback_settings.dart';
 import '../store.dart';
 import '../widgets.dart';
 
@@ -31,6 +33,9 @@ class PlayerScreen extends StatefulWidget {
   final String? episodeId;
   final int startPositionSec;
   final List<SubtitleOption> subtitleOptions;
+  final List<Episode> episodes;
+  final String? providerName;
+  final String? streamQuality;
 
   const PlayerScreen({
     super.key,
@@ -40,6 +45,9 @@ class PlayerScreen extends StatefulWidget {
     this.episodeId,
     this.startPositionSec = 0,
     this.subtitleOptions = const [],
+    this.episodes = const [],
+    this.providerName,
+    this.streamQuality,
   });
 
   @override
@@ -70,6 +78,24 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Timer? _saveTimer;
   bool _seekedToStart = false;
 
+  late String _url;
+  late String _title;
+  String? _episodeId;
+  late List<SubtitleOption> _subtitleOptions;
+  Tracks _tracks = const Tracks();
+  bool _appliedTrackPrefs = false;
+  bool _externalAssActive = false;
+
+  // Autoplay-next state.
+  Episode? _nextEpisode;
+  StreamItem? _nextStream;
+  List<SubtitleOption> _nextSubs = const [];
+  bool _resolvingNext = false;
+  String? _nextError;
+  int _countdown = 0;
+  Timer? _countdownTimer;
+  bool _autoplayCancelled = false;
+
   List<_Cue> _cues = const [];
   String? _subtitleLabel;
   double _subtitleSize = 20;
@@ -81,6 +107,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _aspect = _aspectModes.contains(Store.instance.aspectMode)
         ? Store.instance.aspectMode
         : 'Fit';
+    _url = widget.url;
+    _title = widget.title;
+    _episodeId = widget.episodeId;
+    _subtitleOptions = widget.subtitleOptions;
     _player = Player();
     _controller = VideoController(_player);
     SystemChrome.setPreferredOrientations(
@@ -107,10 +137,203 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _subs.add(_player.stream.error.listen((e) {
       if (mounted) _showIndicator('Playback error: $e');
     }));
+    _subs.add(_player.stream.tracks.listen(_onTracks));
+    _subs.add(_player.stream.completed.listen((done) {
+      if (done) _onCompleted();
+    }));
 
-    _player.open(Media(widget.url));
+    _player.open(Media(_url));
+    _autoLoadPreferredSubtitle();
     _scheduleHide();
     _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) => _save());
+  }
+
+
+  int get _seekStep => Store.instance.seekSeconds;
+
+  /// Apply preferred audio/subtitle language once real tracks arrive.
+  /// Embedded ASS/SSA tracks are rendered by libmpv/libass directly.
+  void _onTracks(Tracks tracks) {
+    _tracks = tracks;
+    if (_appliedTrackPrefs) return;
+    final audio = tracks.audio
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .toList();
+    final subs = tracks.subtitle
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .toList();
+    if (audio.isEmpty && subs.isEmpty) return;
+    _appliedTrackPrefs = true;
+    final store = Store.instance;
+    final ai = pickPreferredTrackIndex(
+      [for (final t in audio) (id: t.id, language: t.language, title: t.title)],
+      store.audioLanguage,
+    );
+    if (ai != null) _player.setAudioTrack(audio[ai]);
+    if (store.subtitleLanguage == kNoLanguage) {
+      if (!_externalAssActive && _cues.isEmpty) {
+        _player.setSubtitleTrack(SubtitleTrack.no());
+      }
+    } else if (_cues.isEmpty && !_externalAssActive) {
+      final si = pickPreferredTrackIndex(
+        [for (final t in subs) (id: t.id, language: t.language, title: t.title)],
+        store.subtitleLanguage,
+      );
+      if (si != null) {
+        _player.setSubtitleTrack(subs[si]);
+        if (mounted) {
+          setState(() => _subtitleLabel =
+              subs[si].title ?? languageLabel(store.subtitleLanguage));
+        }
+      }
+      // No match: keep player default.
+    }
+  }
+
+  Future<void> _loadSubtitleOption(SubtitleOption opt) async {
+    try {
+      if (isAssSubtitle(opt.url)) {
+        await _player
+            .setSubtitleTrack(SubtitleTrack.uri(opt.url, title: opt.label));
+        if (!mounted) return;
+        setState(() {
+          _cues = const [];
+          _subtitleLabel = opt.label;
+          _externalAssActive = true;
+        });
+        _showIndicator('Subtitles: ${opt.label}');
+        return;
+      }
+      final res = await http.get(Uri.parse(opt.url));
+      await _loadSubtitleText(
+          utf8.decode(res.bodyBytes, allowMalformed: true), opt.label);
+    } catch (_) {
+      _showIndicator('Could not load subtitles');
+    }
+  }
+
+  /// Auto-load a provider subtitle matching the preferred language.
+  void _autoLoadPreferredSubtitle() {
+    final pref = Store.instance.subtitleLanguage;
+    if (pref == kNoLanguage) return;
+    for (final opt in _subtitleOptions) {
+      if (trackMatchesLanguage(opt.lang, opt.label, pref)) {
+        _loadSubtitleOption(opt);
+        return;
+      }
+    }
+  }
+
+  void _onCompleted() {
+    _save();
+    final store = Store.instance;
+    if (!store.autoplayNext || _autoplayCancelled) return;
+    final next = nextEpisodeAfter(widget.episodes, _episodeId);
+    if (next == null) return;
+    setState(() {
+      _nextEpisode = next;
+      _nextStream = null;
+      _nextError = null;
+      _countdown = 8;
+      _showControls = true;
+    });
+    _resolveNext(next);
+    _countdownTimer?.cancel();
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      setState(() => _countdown--);
+      if (_countdown <= 0) {
+        t.cancel();
+        if (_nextStream != null) {
+          _playNext();
+        }
+        // If still resolving/failed, overlay stays with Play/Choose
+        // actions instead of failing silently.
+      }
+    });
+  }
+
+  Future<void> _resolveNext(Episode next) async {
+    setState(() => _resolvingNext = true);
+    try {
+      final providers =
+          Store.instance.providers.where((p) => p.hasStreams).toList();
+      final results = await Future.wait([
+        for (final p in providers)
+          Api.streams(p, widget.meta?.type ?? 'series', next.id)
+              .catchError((_) => <StreamItem>[]),
+      ]);
+      final best = pickBestStream(
+        results.expand((s) => s).toList(),
+        providerName: widget.providerName,
+        quality: widget.streamQuality,
+      );
+      final subProviders =
+          Store.instance.providers.where((p) => p.hasSubtitles).toList();
+      final subs = await Future.wait([
+        for (final p in subProviders)
+          Api.subtitles(p, widget.meta?.type ?? 'series', next.id),
+      ]);
+      if (!mounted || _nextEpisode?.id != next.id) return;
+      setState(() {
+        _resolvingNext = false;
+        _nextStream = best;
+        _nextSubs = subs.expand((s) => s).toList();
+        if (best == null) {
+          _nextError = 'No direct stream found for the next episode.';
+        }
+      });
+      if (best != null && _countdown <= 0 && !_autoplayCancelled) {
+        _playNext();
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _resolvingNext = false;
+        _nextError = 'Could not load streams for the next episode.';
+      });
+    }
+  }
+
+  void _cancelAutoplay() {
+    _countdownTimer?.cancel();
+    setState(() {
+      _autoplayCancelled = true;
+      _nextEpisode = null;
+      _nextStream = null;
+      _nextError = null;
+    });
+  }
+
+  void _playNext() {
+    final next = _nextEpisode;
+    final stream = _nextStream;
+    if (next == null || stream?.url == null) return;
+    _countdownTimer?.cancel();
+    _save();
+    setState(() {
+      _url = stream!.url!;
+      _episodeId = next.id;
+      _title =
+          '${widget.meta?.name ?? _title} · S${next.season} E${next.number}';
+      _subtitleOptions = _nextSubs;
+      _nextEpisode = null;
+      _nextStream = null;
+      _nextError = null;
+      _appliedTrackPrefs = false;
+      _externalAssActive = false;
+      _cues = const [];
+      _subtitleLabel = null;
+      _seekedToStart = true;
+      _position = Duration.zero;
+      _showControls = true;
+    });
+    _player.open(Media(_url));
+    _autoLoadPreferredSubtitle();
+    _scheduleHide();
   }
 
   void _save() {
@@ -124,8 +347,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
       background: meta.background,
       positionSec: _position.inSeconds,
       durationSec: _duration.inSeconds,
-      streamUrl: widget.url.startsWith('http') ? widget.url : null,
-      episodeId: widget.episodeId,
+      streamUrl: _url.startsWith('http') ? _url : null,
+      episodeId: _episodeId,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
     ));
   }
@@ -136,6 +359,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _hideTimer?.cancel();
     _indicatorTimer?.cancel();
     _saveTimer?.cancel();
+    _countdownTimer?.cancel();
     for (final s in _subs) {
       s.cancel();
     }
@@ -237,11 +461,28 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   Future<void> _pickSubtitleFile() async {
     try {
-      final file = await FilePicker.pickFile();
+      final file = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: ['srt', 'vtt', 'ass', 'ssa'],
+      );
       final path = file?.path;
       if (path == null) return;
+      final label = path.split('/').last;
+      if (isAssSubtitle(label)) {
+        // libmpv/libass renders styled ASS/SSA natively.
+        await _player.setSubtitleTrack(
+            SubtitleTrack.uri(path, title: label));
+        if (!mounted) return;
+        setState(() {
+          _cues = const [];
+          _subtitleLabel = label;
+          _externalAssActive = true;
+        });
+        _showIndicator('Subtitles: $label');
+        return;
+      }
       final text = await File(path).readAsString();
-      await _loadSubtitleText(text, path.split('/').last);
+      await _loadSubtitleText(text, label);
     } catch (e) {
       _showIndicator('Could not read subtitle file');
     }
@@ -269,11 +510,36 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   setState(() {
                     _cues = const [];
                     _subtitleLabel = null;
+                    _externalAssActive = false;
                   });
+                  _player.setSubtitleTrack(SubtitleTrack.no());
                   Navigator.pop(ctx);
                 },
               ),
-              for (final opt in widget.subtitleOptions)
+              for (final track in _tracks.subtitle
+                  .where((t) => t.id != 'auto' && t.id != 'no'))
+                ListTile(
+                  leading: const Icon(Icons.closed_caption_outlined),
+                  title: Text(track.title ??
+                      (track.language == null
+                          ? 'Embedded subtitle'
+                          : languageLabel(
+                              normalizeLanguage(track.language) ??
+                                  track.language!))),
+                  subtitle: track.codec == null
+                      ? null
+                      : Text(track.codec!.toUpperCase()),
+                  onTap: () {
+                    setState(() {
+                      _cues = const [];
+                      _subtitleLabel = track.title ?? 'Embedded';
+                      _externalAssActive = false;
+                    });
+                    _player.setSubtitleTrack(track);
+                    Navigator.pop(ctx);
+                  },
+                ),
+              for (final opt in _subtitleOptions)
                 ListTile(
                   leading: const Icon(Icons.subtitles_outlined),
                   title: Text(opt.label),
@@ -282,19 +548,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       : null,
                   onTap: () async {
                     Navigator.pop(ctx);
-                    try {
-                      final res = await http.get(Uri.parse(opt.url));
-                      await _loadSubtitleText(
-                          utf8.decode(res.bodyBytes, allowMalformed: true),
-                          opt.label);
-                    } catch (_) {
-                      _showIndicator('Could not load subtitles');
-                    }
+                    await _loadSubtitleOption(opt);
                   },
                 ),
               ListTile(
                 leading: const Icon(Icons.folder_open_outlined),
-                title: const Text('Load subtitle file (.srt/.vtt)…'),
+                title: const Text('Load subtitle file (.srt/.vtt/.ass)…'),
                 onTap: () {
                   Navigator.pop(ctx);
                   _pickSubtitleFile();
@@ -397,7 +656,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
           onTap: _toggleControls,
           onDoubleTapDown: (details) {
             final w = MediaQuery.of(context).size.width;
-            _seekBy(details.globalPosition.dx < w / 2 ? -10 : 10);
+            _seekBy(details.globalPosition.dx < w / 2 ? -_seekStep : _seekStep);
           },
           onVerticalDragUpdate: (details) {
             final w = MediaQuery.of(context).size.width;
@@ -453,6 +712,65 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       style: const TextStyle(fontWeight: FontWeight.w700)),
                 ),
               ),
+
+            if (_nextEpisode != null)
+              Positioned(
+                right: 24,
+                bottom: 110,
+                child: Glass(
+                  radius: 20,
+                  padding: const EdgeInsets.all(16),
+                  child: SizedBox(
+                    width: 300,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text('Up next',
+                            style: TextStyle(
+                                fontWeight: FontWeight.w800, fontSize: 13)),
+                        const SizedBox(height: 4),
+                        Text(
+                          'S${_nextEpisode!.season} E${_nextEpisode!.number} · ${_nextEpisode!.title}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          _nextError ??
+                              (_resolvingNext
+                                  ? 'Finding stream…'
+                                  : _countdown > 0
+                                      ? 'Playing in $_countdown s'
+                                      : 'Ready'),
+                          style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.75)),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(children: [
+                          FilledButton(
+                            onPressed: _nextStream == null ? null : _playNext,
+                            child: const Text('Play now'),
+                          ),
+                          const SizedBox(width: 10),
+                          TextButton(
+                            onPressed: _cancelAutoplay,
+                            child: const Text('Cancel',
+                                style: TextStyle(color: Colors.white)),
+                          ),
+                          if (_nextError != null)
+                            TextButton(
+                              onPressed: () => Navigator.pop(context),
+                              child: const Text('Choose stream',
+                                  style: TextStyle(color: Colors.white)),
+                            ),
+                        ]),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             AnimatedOpacity(
               opacity: _showControls ? 1 : 0,
               duration: const Duration(milliseconds: 220),
@@ -480,7 +798,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           onPressed: () => Navigator.pop(context),
                         ),
                         Expanded(
-                          child: Text(widget.title,
+                          child: Text(_title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -525,7 +843,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           IconButton(
                             iconSize: 40,
                             icon: const Icon(Icons.replay_10),
-                            onPressed: () => _seekBy(-10),
+                            onPressed: () => _seekBy(-_seekStep),
                           ),
                           const SizedBox(width: 28),
                           Container(
@@ -547,7 +865,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           IconButton(
                             iconSize: 40,
                             icon: const Icon(Icons.forward_10),
-                            onPressed: () => _seekBy(10),
+                            onPressed: () => _seekBy(_seekStep),
                           ),
                         ],
                       ),
@@ -627,11 +945,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowLeft) {
-        _seekBy(-10);
+        _seekBy(-_seekStep);
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowRight) {
-        _seekBy(10);
+        _seekBy(_seekStep);
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowUp) {
