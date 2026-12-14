@@ -35,6 +35,31 @@ class DebridService {
       await _vault.write(key: _names[p]!, value: value.trim());
     }
   }
+  /// Export only non-empty credentials for a one-time phone→TV transfer.
+  /// The values travel in the POST body over the private local network and
+  /// are written to encrypted Android Keystore storage on the receiving device.
+  Future<Map<String, String>> exportTokens() async {
+    final result = <String, String>{};
+    for (final p in DebridProvider.values) {
+      final value = await token(p);
+      if (value != null && value.isNotEmpty) result[p.name] = value;
+    }
+    return result;
+  }
+
+  Future<int> importTokens(dynamic raw) async {
+    if (raw is! Map) return 0;
+    var imported = 0;
+    for (final p in DebridProvider.values) {
+      final value = raw[p.name]?.toString().trim() ?? '';
+      if (value.isNotEmpty) {
+        await saveToken(p, value);
+        imported++;
+      }
+    }
+    return imported;
+  }
+
   Future<Map<DebridProvider, bool>> configured() async {
     final result = <DebridProvider, bool>{};
     for (final p in DebridProvider.values) {
