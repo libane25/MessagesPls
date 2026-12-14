@@ -2,6 +2,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../api.dart';
+import '../backup.dart';
 import '../phone_import.dart';
 import '../tv.dart';
 import '../store.dart';
@@ -166,6 +167,51 @@ class LibraryScreen extends StatelessWidget {
                       ),
                     ),
                     ListTile(
+                      leading: const Icon(Icons.backup_outlined),
+                      title: const Text('Export backup'),
+                      subtitle: const Text(
+                          'Save providers, My List, Continue Watching and '
+                          'Live TV to a file — restore after reinstalling'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () async {
+                        try {
+                          final saved = await exportBackupToFile();
+                          if (!context.mounted || !saved) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                  content: Text('Backup saved')));
+                        } catch (_) {
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                  content:
+                                      Text('Could not save backup')));
+                        }
+                      },
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.restore_outlined),
+                      title: const Text('Import backup'),
+                      subtitle: const Text(
+                          'Restore from a CineFinder backup file'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () async {
+                        try {
+                          final counts = await importBackupFromFile();
+                          if (!context.mounted || counts == null) return;
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                              content: Text(
+                                  'Backup imported: ${describeCounts(counts)}')));
+                        } catch (_) {
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                  content: Text(
+                                      'That file is not a CineFinder backup')));
+                        }
+                      },
+                    ),
+                    ListTile(
                       leading: const Icon(Icons.history),
                       title: const Text('Clear viewing history'),
                       onTap: () async {
@@ -179,7 +225,7 @@ class LibraryScreen extends StatelessWidget {
                       leading: Icon(Icons.info_outline),
                       title: Text('CineFinder for Android'),
                       subtitle: Text(
-                          'Version 1.1.0 · Catalogue by Cinemeta · '
+                          'Version 1.2.0 · Catalogue by Cinemeta · '
                           'Streams come from providers you add.'),
                     ),
                   ]),
