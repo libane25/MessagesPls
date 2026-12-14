@@ -25,6 +25,10 @@ app in `../CineFinder/` is untouched.
   seek, ±10s, speed, aspect modes (Fit/Fill/Stretch/16:9/4:3, persisted),
   brightness/volume vertical swipes, external .srt/.vtt subtitles with
   size + delay, provider subtitles, resume position, PiP.
+
+- **Android TV:** automatic Leanback/TV detection with a D-pad side rail and remote-friendly navigation. TV launch support is enabled in the Android manifest.
+- **Phone → TV setup:** on the TV open Library → Receive from phone to show a one-time QR code. On your phone open Library → Send to TV and scan it. Providers, Real-Debrid, TorBox, Premiumize and AllDebrid credentials, Live TV playlist, My List, history and Continue Watching are transferred over the same local network. The pairing expires after five minutes and is single-use. Debrid tokens are stored encrypted with Android Keystore on each device; transfer only on a trusted private Wi-Fi network.
+
 - **Downloads:** direct-stream downloads with working pause (keeps partial
   file), resume (Range request), cancel (deletes partial), speed MB/s +
   ETA, persisted state, free-space display.
