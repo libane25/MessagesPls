@@ -45,8 +45,10 @@ class Api {
     if (genre != null) extras.add('genre=${Uri.encodeComponent(genre)}');
     if (skip > 0) extras.add('skip=$skip');
     final suffix = extras.isEmpty ? '' : '/${extras.join('&')}';
-    final data = await _getJson('$_cinemeta/catalog/$type/$catalogId$suffix.json');
-    final metas = (data is Map ? data['metas'] : null) as List? ?? const [];
+    final data =
+        await _getJson('$_cinemeta/catalog/$type/$catalogId$suffix.json');
+    final metasRaw = data is Map ? data['metas'] : null;
+    final metas = metasRaw is List ? metasRaw : const [];
     return metas
         .whereType<Map>()
         .map((m) => MetaItem.fromJson(Map<String, dynamic>.from(m)))
@@ -58,7 +60,7 @@ class Api {
       String type, String id) async {
     final data = await _getJson('$_cinemeta/meta/$type/$id.json');
     final m = Map<String, dynamic>.from((data as Map)['meta'] as Map);
-    final videos = (m['videos'] as List?) ?? const [];
+    final videos = m['videos'] is List ? m['videos'] as List : const [];
     final episodes = videos
         .whereType<Map>()
         .map((v) => Episode.fromJson(Map<String, dynamic>.from(v)))
@@ -73,8 +75,8 @@ class Api {
   /// Normalises a pasted add-on URL to its manifest URL and fetches it.
   static String normalizeManifestUrl(String input) {
     var u = input.trim();
-    if (!u.startsWith('http')) u = 'https://$u';
     u = u.replaceFirst('stremio://', 'https://');
+    if (!u.startsWith('http')) u = 'https://$u';
     if (u.endsWith('/')) u = u.substring(0, u.length - 1);
     if (!u.endsWith('/manifest.json')) u = '$u/manifest.json';
     return u;
@@ -85,7 +87,8 @@ class Api {
     final data = await _getJson(manifestUrl);
     if (data is! Map) throw Exception('Not a Stremio add-on manifest');
     final resources = <String>[];
-    for (final r in (data['resources'] as List?) ?? const []) {
+    for (final r
+        in data['resources'] is List ? data['resources'] as List : const []) {
       if (r is String) resources.add(r);
       if (r is Map && r['name'] != null) resources.add(r['name'].toString());
     }
@@ -93,7 +96,7 @@ class Api {
       name: data['name']?.toString() ?? 'Provider',
       manifestUrl: manifestUrl,
       resources: resources,
-      types: ((data['types'] as List?) ?? const [])
+      types: (data['types'] is List ? data['types'] as List : const [])
           .map((e) => e.toString())
           .toList(),
     );
@@ -103,9 +106,9 @@ class Api {
   /// preserved) and rendered as unsupported by the UI; direct URLs play.
   static Future<List<StreamItem>> streams(
       Provider provider, String type, String id) async {
-    final data =
-        await _getJson('${provider.baseUrl}/stream/$type/$id.json');
-    final list = (data is Map ? data['streams'] : null) as List? ?? const [];
+    final data = await _getJson('${provider.baseUrl}/stream/$type/$id.json');
+    final raw = data is Map ? data['streams'] : null;
+    final list = raw is List ? raw : const [];
     return list
         .whereType<Map>()
         .map((s) =>
@@ -118,15 +121,19 @@ class Api {
     try {
       final data =
           await _getJson('${provider.baseUrl}/subtitles/$type/$id.json');
-      final list =
-          (data is Map ? data['subtitles'] : null) as List? ?? const [];
-      return list.whereType<Map>().map((s) {
-        final lang = (s['lang'] ?? s['language'] ?? 'Subtitle').toString();
-        return SubtitleOption(
-          label: '${provider.name} · $lang',
-          url: (s['url'] ?? '').toString(),
-        );
-      }).where((s) => s.url.startsWith('http')).toList();
+      final raw = data is Map ? data['subtitles'] : null;
+      final list = raw is List ? raw : const [];
+      return list
+          .whereType<Map>()
+          .map((s) {
+            final lang = (s['lang'] ?? s['language'] ?? 'Subtitle').toString();
+            return SubtitleOption(
+              label: '${provider.name} · $lang',
+              url: (s['url'] ?? '').toString(),
+            );
+          })
+          .where((s) => s.url.startsWith('http'))
+          .toList();
     } catch (_) {
       return const [];
     }

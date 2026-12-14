@@ -34,6 +34,7 @@ class Store extends ChangeNotifier {
     m3uUrl = _prefs.getString('m3uUrl') ?? '';
     aspectMode = _prefs.getString('aspectMode') ?? 'Fit';
     tvMode = _prefs.getString('tvMode') ?? 'auto';
+    if (!const {'auto', 'on', 'off'}.contains(tvMode)) tvMode = 'auto';
     ready = true;
     notifyListeners();
   }
@@ -131,6 +132,7 @@ class Store extends ChangeNotifier {
     aspectMode = mode;
     await _prefs.setString('aspectMode', mode);
   }
+
   Future<void> setTvMode(String mode) async {
     tvMode = mode;
     await _prefs.setString('tvMode', mode);
@@ -145,8 +147,7 @@ class Store extends ChangeNotifier {
         'providers': providers.map((e) => e.toJson()).toList(),
         'myList': myList.map((e) => e.toJson()).toList(),
         'history': history.map((e) => e.toJson()).toList(),
-        'continueWatching':
-            continueWatching.map((e) => e.toJson()).toList(),
+        'continueWatching': continueWatching.map((e) => e.toJson()).toList(),
         'm3uUrl': m3uUrl,
         'settings': {'aspectMode': aspectMode},
       };
@@ -155,7 +156,7 @@ class Store extends ChangeNotifier {
   /// Continue Watching entry wins. Returns per-category counts added.
   Future<Map<String, int>> mergePayload(Map<String, dynamic> payload) async {
     List<Map<String, dynamic>> listOf(String key) =>
-        (payload[key] as List? ?? const [])
+        (payload[key] is List ? payload[key] as List : const [])
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
@@ -211,7 +212,9 @@ class Store extends ChangeNotifier {
       counts['liveTv'] = 1;
     }
     final settings = payload['settings'];
-    if (settings is Map && settings['aspectMode'] is String) {
+    if (settings is Map &&
+        const {'Fit', 'Fill', 'Stretch', '16:9', '4:3'}
+            .contains(settings['aspectMode'])) {
       await setAspectMode(settings['aspectMode'] as String);
     }
 

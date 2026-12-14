@@ -69,8 +69,8 @@ https://x/two.m3u8
     SharedPreferences.setMockInitialValues({});
     final store = Store.instance;
     await store.init();
-    await store.addProvider(const Provider(
-        name: 'A', manifestUrl: 'https://a/manifest.json'));
+    await store.addProvider(
+        const Provider(name: 'A', manifestUrl: 'https://a/manifest.json'));
     final counts = await store.mergePayload({
       'providers': [
         {'name': 'A', 'manifestUrl': 'https://a/manifest.json'},
@@ -82,8 +82,12 @@ https://x/two.m3u8
       ],
       'continueWatching': [
         {
-          'id': 'tt1', 'type': 'movie', 'name': 'One',
-          'positionSec': 600, 'durationSec': 3600, 'updatedAt': 2000,
+          'id': 'tt1',
+          'type': 'movie',
+          'name': 'One',
+          'positionSec': 600,
+          'durationSec': 3600,
+          'updatedAt': 2000,
         },
       ],
       'm3uUrl': 'https://x/list.m3u',
@@ -99,13 +103,34 @@ https://x/two.m3u8
     await store.mergePayload({
       'continueWatching': [
         {
-          'id': 'tt1', 'type': 'movie', 'name': 'One',
-          'positionSec': 60, 'durationSec': 3600, 'updatedAt': 1000,
+          'id': 'tt1',
+          'type': 'movie',
+          'name': 'One',
+          'positionSec': 60,
+          'durationSec': 3600,
+          'updatedAt': 1000,
         },
       ],
     });
     expect(store.continueFor('tt1')!.positionSec, 600);
     // Export round-trips providers.
     expect((store.exportPayload()['providers'] as List).length, 2);
+  });
+  test('stremio:// manifest URL normalizes', () {
+    expect(Api.normalizeManifestUrl('stremio://example.com/addon'),
+        'https://example.com/addon/manifest.json');
+  });
+
+  test('string-encoded numbers parse instead of crashing', () {
+    final e = Episode.fromJson({'id': 'tt1:1:2', 'season': '1', 'number': '2'});
+    expect(e.season, 1);
+    expect(e.number, 2);
+    final c = ContinueEntry.fromJson({
+      'id': 'tt1',
+      'positionSec': '90',
+      'durationSec': '3600',
+      'updatedAt': '123',
+    });
+    expect(c.positionSec, 90);
   });
 }

@@ -21,8 +21,7 @@ class LibraryScreen extends StatelessWidget {
       Navigator.push(
         context,
         MaterialPageRoute(
-          builder: (_) =>
-              PlayerScreen(url: path, title: path.split('/').last),
+          builder: (_) => PlayerScreen(url: path, title: path.split('/').last),
         ),
       );
     } catch (_) {
@@ -103,7 +102,8 @@ class LibraryScreen extends StatelessWidget {
               const Padding(
                 padding: EdgeInsets.fromLTRB(18, 28, 18, 10),
                 child: Text('Settings',
-                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+                    style:
+                        TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
               ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 18),
@@ -121,24 +121,52 @@ class LibraryScreen extends StatelessWidget {
                             builder: (_) => const ProvidersScreen()),
                       ),
                     ),
-                    ListTile(
-                      leading: const Icon(Icons.tv_outlined),
-                      title: const Text('Android TV mode'),
-                      subtitle: Text(TvController.instance.detectedTv
-                          ? 'TV detected on this device'
-                          : 'Auto-detect, or force on/off'),
-                      trailing: SegmentedButton<String>(
-                        segments: const [
-                          ButtonSegment(value: 'auto', label: Text('Auto')),
-                          ButtonSegment(value: 'on', label: Text('On')),
-                          ButtonSegment(value: 'off', label: Text('Off')),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(children: [
+                            const Icon(Icons.tv_outlined),
+                            const SizedBox(width: 16),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text('Android TV mode',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: 16)),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                      TvController.instance.detectedTv
+                                          ? 'TV detected on this device'
+                                          : 'Auto-detect, or force on/off',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                          fontSize: 13,
+                                          color: Colors.white
+                                              .withValues(alpha: 0.6))),
+                                ],
+                              ),
+                            ),
+                          ]),
+                          const SizedBox(height: 12),
+                          SegmentedButton<String>(
+                            segments: const [
+                              ButtonSegment(value: 'auto', label: Text('Auto')),
+                              ButtonSegment(value: 'on', label: Text('On')),
+                              ButtonSegment(value: 'off', label: Text('Off')),
+                            ],
+                            selected: {store.tvMode},
+                            onSelectionChanged: (sel) async {
+                              await store.setTvMode(sel.first);
+                              TvController.instance.setMode(TvMode.values
+                                  .firstWhere((m) => m.name == sel.first));
+                            },
+                          ),
                         ],
-                        selected: {store.tvMode},
-                        onSelectionChanged: (sel) async {
-                          await store.setTvMode(sel.first);
-                          TvController.instance.setMode(TvMode.values
-                              .firstWhere((m) => m.name == sel.first));
-                        },
                       ),
                     ),
                     ListTile(
@@ -157,8 +185,7 @@ class LibraryScreen extends StatelessWidget {
                     ListTile(
                       leading: const Icon(Icons.send_to_mobile_outlined),
                       title: const Text('Send to TV'),
-                      subtitle: const Text(
-                          'Scan the QR code shown on your TV'),
+                      subtitle: const Text('Scan the QR code shown on your TV'),
                       trailing: const Icon(Icons.chevron_right),
                       onTap: () => Navigator.push(
                         context,
@@ -178,22 +205,20 @@ class LibraryScreen extends StatelessWidget {
                           final saved = await exportBackupToFile();
                           if (!context.mounted || !saved) return;
                           ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                  content: Text('Backup saved')));
+                              const SnackBar(content: Text('Backup saved')));
                         } catch (_) {
                           if (!context.mounted) return;
                           ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
-                                  content:
-                                      Text('Could not save backup')));
+                                  content: Text('Could not save backup')));
                         }
                       },
                     ),
                     ListTile(
                       leading: const Icon(Icons.restore_outlined),
                       title: const Text('Import backup'),
-                      subtitle: const Text(
-                          'Restore from a CineFinder backup file'),
+                      subtitle:
+                          const Text('Restore from a CineFinder backup file'),
                       trailing: const Icon(Icons.chevron_right),
                       onTap: () async {
                         try {
@@ -224,8 +249,7 @@ class LibraryScreen extends StatelessWidget {
                     const ListTile(
                       leading: Icon(Icons.info_outline),
                       title: Text('CineFinder for Android'),
-                      subtitle: Text(
-                          'Version 1.2.0 · Catalogue by Cinemeta · '
+                      subtitle: Text('Version 1.2.1 · Catalogue by Cinemeta · '
                           'Streams come from providers you add.'),
                     ),
                   ]),
@@ -252,10 +276,16 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   bool _busy = false;
 
   static const _official = [
-    ('WatchHub', 'https://watchhub.strem.io/manifest.json',
-        'Official Stremio add-on: where to watch legally'),
-    ('OpenSubtitles v3', 'https://opensubtitles-v3.strem.io/manifest.json',
-        'Official subtitles add-on'),
+    (
+      'WatchHub',
+      'https://watchhub.strem.io/manifest.json',
+      'Official Stremio add-on: where to watch legally'
+    ),
+    (
+      'OpenSubtitles v3',
+      'https://opensubtitles-v3.strem.io/manifest.json',
+      'Official subtitles add-on'
+    ),
   ];
 
   @override
@@ -272,12 +302,12 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       await Store.instance.addProvider(provider);
       _controller.clear();
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${provider.name} added')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('${provider.name} added')));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Could not load that add-on manifest: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not load that add-on manifest: $e')));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -328,17 +358,20 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
               const Padding(
                 padding: EdgeInsets.fromLTRB(2, 26, 2, 10),
                 child: Text('One-tap official',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                    style:
+                        TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
               ),
               for (final (name, url, desc) in _official)
                 Card(
                   margin: const EdgeInsets.symmetric(vertical: 4),
                   child: ListTile(
-                    leading: const Icon(Icons.verified_outlined, color: kAccent),
+                    leading:
+                        const Icon(Icons.verified_outlined, color: kAccent),
                     title: Text(name),
                     subtitle: Text(desc),
                     trailing: providers.any((p) => p.manifestUrl == url)
-                        ? const Icon(Icons.check_circle, color: Color(0xFF16A34A))
+                        ? const Icon(Icons.check_circle,
+                            color: Color(0xFF16A34A))
                         : FilledButton(
                             onPressed: _busy ? null : () => _add(url),
                             child: const Text('Add'),
@@ -348,11 +381,13 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
               const Padding(
                 padding: EdgeInsets.fromLTRB(2, 26, 2, 10),
                 child: Text('Installed',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                    style:
+                        TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
               ),
               if (providers.isEmpty)
                 Text('No providers installed yet.',
-                    style: TextStyle(color: Colors.white.withValues(alpha: 0.6)))
+                    style:
+                        TextStyle(color: Colors.white.withValues(alpha: 0.6)))
               else
                 for (final p in providers)
                   Card(

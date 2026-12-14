@@ -32,8 +32,14 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   static const _genres = [
-    'Action', 'Comedy', 'Drama', 'Sci-Fi', 'Horror',
-    'Animation', 'Crime', 'Romance',
+    'Action',
+    'Comedy',
+    'Drama',
+    'Sci-Fi',
+    'Horror',
+    'Animation',
+    'Crime',
+    'Romance',
   ];
 
   bool _loading = true;
@@ -54,7 +60,12 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _load();
     _heroTimer = Timer.periodic(const Duration(seconds: 6), (_) {
-      if (!mounted || TvController.instance.isTv || _hero.length < 2 || !_heroController.hasClients) return;
+      if (!mounted ||
+          TvController.instance.isTv ||
+          _hero.length < 2 ||
+          !_heroController.hasClients) {
+        return;
+      }
       final next = (_heroIndex + 1) % _hero.length;
       _heroController.animateToPage(next,
           duration: const Duration(milliseconds: 650), curve: Curves.easeOut);
@@ -90,8 +101,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _safe(Api.catalog('series', 'top', skip: 50)), // popular series
         _safe(Api.catalog('movie', 'imdbRating')), // top rated
         _safe(Api.catalog('movie', 'year')), // new releases
-        for (final g in _genres)
-          _safe(Api.catalog('movie', 'top', genre: g)),
+        for (final g in _genres) _safe(Api.catalog('movie', 'top', genre: g)),
       ]);
       if (!mounted) return;
 
@@ -114,9 +124,8 @@ class _HomeScreenState extends State<HomeScreen> {
         if (i < ts.length) trending.add(ts[i]);
       }
 
-      final hero = dedupe(
-          trending.where((m) => m.background != null).toList(),
-          take: 6);
+      final hero =
+          dedupe(trending.where((m) => m.background != null).toList(), take: 6);
       final trendingRow = dedupe(trending);
       final popularMovies = dedupe(results[2]);
       final top10 = popularMovies.take(10).toList();
@@ -124,8 +133,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
       final topRatedRaw = List<MetaItem>.of(results[4])
         ..sort((a, b) => (b.rating ?? 0).compareTo(a.rating ?? 0));
-      final topRated = dedupe(
-          topRatedRaw.where((m) => (m.rating ?? 0) >= 7).toList());
+      final topRated =
+          dedupe(topRatedRaw.where((m) => (m.rating ?? 0) >= 7).toList());
 
       final newRaw = List<MetaItem>.of(results[5])
         ..sort((a, b) => (b.yearInt ?? 0).compareTo(a.yearInt ?? 0));
@@ -177,9 +186,8 @@ class _HomeScreenState extends State<HomeScreen> {
       ]);
       if (!mounted || _filter != filter) return;
       final seen = <String>{};
-      final grid = [...both[0], ...both[1]]
-          .where((m) => seen.add(m.id))
-          .toList();
+      final grid =
+          [...both[0], ...both[1]].where((m) => seen.add(m.id)).toList();
       setState(() {
         _genreGrid = grid;
         _genreLoading = false;
@@ -443,8 +451,8 @@ class _HomeScreenState extends State<HomeScreen> {
                           Text(e.name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w600)),
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w600)),
                           Text(
                               '${(e.durationSec - e.positionSec) ~/ 60} min left',
                               style: TextStyle(
@@ -460,7 +468,6 @@ class _HomeScreenState extends State<HomeScreen> {
       },
     );
   }
-
 
   /// TV hero: big backdrop of the currently focused title.
   Widget _tvHero() {
@@ -543,8 +550,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         return Glass(
                           radius: 999,
                           child: TextButton.icon(
-                            onPressed: () =>
-                                Store.instance.toggleMyList(item),
+                            onPressed: () => Store.instance.toggleMyList(item),
                             icon: Icon(saved ? Icons.check : Icons.add,
                                 color: Colors.white),
                             label: Text(saved ? 'In My List' : 'My List',
@@ -613,8 +619,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                 size: 16, color: Color(0xFFFACC15)),
                             const SizedBox(width: 4),
                             Text(item.rating!.toStringAsFixed(1),
-                                style:
-                                    const TextStyle(fontWeight: FontWeight.w700)),
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w700)),
                             const SizedBox(width: 12),
                           ],
                           Text(
@@ -644,11 +650,9 @@ class _HomeScreenState extends State<HomeScreen> {
                                 child: TextButton.icon(
                                   onPressed: () =>
                                       Store.instance.toggleMyList(item),
-                                  icon: Icon(
-                                      saved ? Icons.check : Icons.add,
+                                  icon: Icon(saved ? Icons.check : Icons.add,
                                       color: Colors.white),
-                                  label: Text(
-                                      saved ? 'In My List' : 'My List',
+                                  label: Text(saved ? 'In My List' : 'My List',
                                       style:
                                           const TextStyle(color: Colors.white)),
                                 ),
@@ -692,7 +696,8 @@ class _HomeScreenState extends State<HomeScreen> {
 class SectionGridScreen extends StatelessWidget {
   final String title;
   final List<MetaItem> items;
-  const SectionGridScreen({super.key, required this.title, required this.items});
+  const SectionGridScreen(
+      {super.key, required this.title, required this.items});
 
   @override
   Widget build(BuildContext context) {

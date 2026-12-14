@@ -7,7 +7,8 @@
 /// without changing the model or the UI.
 library;
 
-String? _s(dynamic v) => v == null ? null : v.toString();
+String? _s(dynamic v) => v?.toString();
+int? _i(dynamic v) => v is num ? v.toInt() : int.tryParse(v?.toString() ?? '');
 List<String> _strList(dynamic v) =>
     v is List ? v.map((e) => e.toString()).toList() : const [];
 
@@ -122,9 +123,8 @@ class Episode {
   factory Episode.fromJson(Map<String, dynamic> j) => Episode(
         id: _s(j['id']) ?? '',
         title: _s(j['title']) ?? _s(j['name']) ?? 'Episode',
-        season: (j['season'] as num?)?.toInt() ?? 0,
-        number:
-            (j['number'] as num?)?.toInt() ?? (j['episode'] as num?)?.toInt() ?? 0,
+        season: _i(j['season']) ?? 0,
+        number: _i(j['number']) ?? _i(j['episode']) ?? 0,
         overview: _s(j['overview']) ?? _s(j['description']),
         thumbnail: _s(j['thumbnail']),
         released: _s(j['released']) ?? _s(j['firstAired']),
@@ -145,7 +145,8 @@ class Provider {
   });
 
   /// Base URL for resource calls: manifest URL minus /manifest.json.
-  String get baseUrl => manifestUrl.replaceFirst(RegExp(r'/manifest\.json$'), '');
+  String get baseUrl =>
+      manifestUrl.replaceFirst(RegExp(r'/manifest\.json$'), '');
 
   bool get hasStreams => resources.contains('stream');
   bool get hasSubtitles => resources.contains('subtitles');
@@ -196,7 +197,7 @@ class StreamItem {
         description: _s(j['description']),
         url: _s(j['url']),
         infoHash: _s(j['infoHash']),
-        fileIdx: (j['fileIdx'] as num?)?.toInt(),
+        fileIdx: _i(j['fileIdx']),
         sources: _strList(j['sources']),
         behaviorHints: j['behaviorHints'] is Map
             ? Map<String, dynamic>.from(j['behaviorHints'] as Map)
@@ -250,7 +251,13 @@ class StreamItem {
     if (fromHints != null && fromHints.isNotEmpty) return fromHints;
     if (isDirect) {
       final seg = Uri.tryParse(url!)?.pathSegments.lastOrNull;
-      if (seg != null && seg.contains('.')) return Uri.decodeComponent(seg);
+      if (seg != null && seg.contains('.')) {
+        try {
+          return Uri.decodeComponent(seg);
+        } catch (_) {
+          return seg;
+        }
+      }
     }
     return 'video.mp4';
   }
@@ -309,11 +316,11 @@ class ContinueEntry {
         name: _s(j['name']) ?? '',
         poster: _s(j['poster']),
         background: _s(j['background']),
-        positionSec: (j['positionSec'] as num?)?.toInt() ?? 0,
-        durationSec: (j['durationSec'] as num?)?.toInt() ?? 0,
+        positionSec: _i(j['positionSec']) ?? 0,
+        durationSec: _i(j['durationSec']) ?? 0,
         streamUrl: _s(j['streamUrl']),
         episodeId: _s(j['episodeId']),
-        updatedAt: (j['updatedAt'] as num?)?.toInt() ?? 0,
+        updatedAt: _i(j['updatedAt']) ?? 0,
       );
 }
 

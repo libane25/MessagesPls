@@ -30,6 +30,7 @@ class _DetailScreenState extends State<DetailScreen> {
   bool _loadingStreams = false;
   String? _streamError;
   List<MetaItem> _moreLikeThis = [];
+  int _streamGen = 0;
 
   MetaItem get item => _meta ?? widget.item;
 
@@ -70,17 +71,18 @@ class _DetailScreenState extends State<DetailScreen> {
   Future<void> _loadMoreLikeThis(MetaItem meta) async {
     if (meta.genres.isEmpty) return;
     try {
-      final items = await Api.catalog(meta.type, 'top', genre: meta.genres.first);
+      final items =
+          await Api.catalog(meta.type, 'top', genre: meta.genres.first);
       if (!mounted) return;
       final seen = <String>{meta.id};
       setState(() {
-        _moreLikeThis =
-            items.where((m) => seen.add(m.id)).take(18).toList();
+        _moreLikeThis = items.where((m) => seen.add(m.id)).take(18).toList();
       });
     } catch (_) {}
   }
 
   Future<void> _loadStreams(String streamId) async {
+    final gen = ++_streamGen;
     final providers =
         Store.instance.providers.where((p) => p.hasStreams).toList();
     final subProviders =
@@ -100,7 +102,7 @@ class _DetailScreenState extends State<DetailScreen> {
     final subs = await Future.wait([
       for (final p in subProviders) Api.subtitles(p, item.type, streamId),
     ]);
-    if (!mounted) return;
+    if (!mounted || gen != _streamGen) return;
     setState(() {
       _streamsByProvider = {
         for (final e in results)
@@ -128,7 +130,8 @@ class _DetailScreenState extends State<DetailScreen> {
       MaterialPageRoute(
         builder: (_) => PlayerScreen(
           url: stream.url!,
-          title: episodeLabel == null ? item.name : '${item.name} · $episodeLabel',
+          title:
+              episodeLabel == null ? item.name : '${item.name} · $episodeLabel',
           meta: item,
           episodeId: _selectedEpisodeId,
           startPositionSec:
@@ -200,7 +203,8 @@ class _DetailScreenState extends State<DetailScreen> {
           PosterImage(url: item.posterLarge, width: 104, height: 156),
           const SizedBox(width: 16),
           Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(item.name,
                   style: const TextStyle(
                       fontSize: 26, fontWeight: FontWeight.w900)),
@@ -220,7 +224,8 @@ class _DetailScreenState extends State<DetailScreen> {
               if (item.genres.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 Text(item.genres.join(' · '),
-                    style: TextStyle(color: Colors.white.withValues(alpha: 0.7))),
+                    style:
+                        TextStyle(color: Colors.white.withValues(alpha: 0.7))),
               ],
             ]),
           ),
@@ -244,8 +249,8 @@ class _DetailScreenState extends State<DetailScreen> {
             child: TextButton.icon(
               onPressed: () {
                 final id = item.imdbId ?? item.id;
-                ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('IMDb ID: $id')));
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text('IMDb ID: $id')));
               },
               icon: const Icon(Icons.info_outline, color: Colors.white),
               label: const Text('IMDb', style: TextStyle(color: Colors.white)),
@@ -291,8 +296,7 @@ class _DetailScreenState extends State<DetailScreen> {
 
   Widget _episodesSection() {
     final seasons = _seasons;
-    final episodes =
-        _episodes.where((e) => e.season == _season).toList();
+    final episodes = _episodes.where((e) => e.season == _season).toList();
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const SizedBox(height: 26),
       const Text('Episodes',
@@ -319,7 +323,8 @@ class _DetailScreenState extends State<DetailScreen> {
           child: ListTile(
             contentPadding:
                 const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            leading: PosterImage(url: ep.thumbnail, width: 96, height: 56, radius: 12),
+            leading: PosterImage(
+                url: ep.thumbnail, width: 96, height: 56, radius: 12),
             title: Text('${ep.number}. ${ep.title}',
                 maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: ep.overview == null
@@ -351,7 +356,8 @@ class _DetailScreenState extends State<DetailScreen> {
       if (providers.isEmpty)
         Glass(
           padding: const EdgeInsets.all(18),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Text('No stream providers yet',
                 style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
             const SizedBox(height: 6),

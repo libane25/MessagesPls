@@ -17,8 +17,16 @@ class SearchScreen extends StatefulWidget {
 
 class _SearchScreenState extends State<SearchScreen> {
   static const _genres = [
-    'All', 'Action', 'Comedy', 'Drama', 'Sci-Fi', 'Horror',
-    'Animation', 'Crime', 'Romance', 'Thriller',
+    'All',
+    'Action',
+    'Comedy',
+    'Drama',
+    'Sci-Fi',
+    'Horror',
+    'Animation',
+    'Crime',
+    'Romance',
+    'Thriller',
   ];
   final _controller = TextEditingController();
   Timer? _debounce;
@@ -26,6 +34,7 @@ class _SearchScreenState extends State<SearchScreen> {
   List<MetaItem> _results = [];
   String _genre = 'All';
   String _query = '';
+  int _gen = 0;
 
   @override
   void dispose() {
@@ -43,6 +52,7 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Future<void> _run() async {
+    final gen = ++_gen;
     if (_query.isEmpty && _genre == 'All') {
       setState(() => _results = []);
       return;
@@ -57,20 +67,24 @@ class _SearchScreenState extends State<SearchScreen> {
             search: _query.isEmpty ? null : _query,
             genre: _genre == 'All' ? null : _genre),
       ]);
-      if (!mounted) return;
+      if (!mounted || gen != _gen) return;
       final seen = <String>{};
       final merged = <MetaItem>[];
       // Interleave movie/series results.
       for (var i = 0; i < both[0].length || i < both[1].length; i++) {
-        if (i < both[0].length && seen.add(both[0][i].id)) merged.add(both[0][i]);
-        if (i < both[1].length && seen.add(both[1][i].id)) merged.add(both[1][i]);
+        if (i < both[0].length && seen.add(both[0][i].id)) {
+          merged.add(both[0][i]);
+        }
+        if (i < both[1].length && seen.add(both[1][i].id)) {
+          merged.add(both[1][i]);
+        }
       }
       setState(() {
         _results = merged;
         _loading = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || gen != _gen) return;
       setState(() => _loading = false);
     }
   }
@@ -135,8 +149,7 @@ class _SearchScreenState extends State<SearchScreen> {
                     )
                   : GridView.builder(
                       padding: const EdgeInsets.fromLTRB(18, 18, 18, 120),
-                      gridDelegate:
-                          SliverGridDelegateWithFixedCrossAxisCount(
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                         crossAxisCount: TvController.instance.isTv ? 6 : 3,
                         mainAxisSpacing: 16,
                         crossAxisSpacing: 12,

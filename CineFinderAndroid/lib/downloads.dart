@@ -38,8 +38,7 @@ class DownloadTask {
     this.error,
   });
 
-  double get progress =>
-      total > 0 ? (received / total).clamp(0.0, 1.0) : 0;
+  double get progress => total > 0 ? (received / total).clamp(0.0, 1.0) : 0;
 
   Duration? get eta {
     if (status != DownloadStatus.downloading || speedBps <= 0 || total <= 0) {
@@ -101,6 +100,9 @@ class DownloadManager extends ChangeNotifier {
   final Map<String, StreamSubscription<List<int>>> _subs = {};
   final Map<String, IOSink> _sinks = {};
   final Map<String, http.Client> _clients = {};
+  final Map<String, Completer<void>> _completers = {};
+  final Map<String, Future<void>> _runFutures = {};
+  bool _initialized = false;
   Directory? _dir;
   int freeBytes = 0;
   Timer? _notifyTimer;
@@ -120,6 +122,8 @@ class DownloadManager extends ChangeNotifier {
   }
 
   Future<void> init() async {
+    if (_initialized) return;
+    _initialized = true;
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString('downloads');
     if (raw != null && raw.isNotEmpty) {
@@ -227,8 +231,7 @@ class DownloadManager extends ChangeNotifier {
     var name = sanitize(fileName);
     var path = '${dir.path}/$name';
     var n = 2;
-    while (await File(path).exists() ||
-        tasks.any((t) => t.path == path)) {
+    while (await File(path).exists() || tasks.any((t) => t.path == path)) {
       final dot = name.lastIndexOf('.');
       final base = dot > 0 ? name.substring(0, dot) : name;
       final ext = dot > 0 ? name.substring(dot) : '';
@@ -247,12 +250,18 @@ class DownloadManager extends ChangeNotifier {
     tasks.insert(0, task);
     await _persist();
     notifyListeners();
-    unawaited(_run(task));
+    _launch(task);
     return task;
   }
 
+  void _launch(DownloadTask task) {
+    if (_runFutures.containsKey(task.id)) return;
+    final future = _run(task);
+    _runFutures[task.id] = future;
+    unawaited(future.whenComplete(() => _runFutures.remove(task.id)));
+  }
+
   Future<void> _run(DownloadTask task) async {
-    if (_subs.containsKey(task.id)) return;
     task.status = DownloadStatus.downloading;
     task.error = null;
     task.speedBps = 0;
@@ -286,13 +295,17 @@ class DownloadManager extends ChangeNotifier {
       task.total = contentLength > 0 ? existing + contentLength : task.total;
       task.received = existing;
 
-      final sink = file.openWrite(
-          mode: append ? FileMode.append : FileMode.write);
+      final sink =
+          file.openWrite(mode: append ? FileMode.append : FileMode.write);
       _sinks[task.id] = sink;
 
       var lastBytes = task.received;
       var lastTime = DateTime.now();
       final done = Completer<void>();
+      _completers[task.id] = done;
+      unawaited(sink.done.then((_) {}, onError: (Object e) {
+        if (!done.isCompleted) done.completeError(e);
+      }));
       _subs[task.id] = response.stream.listen(
         (chunk) {
           sink.add(chunk);
@@ -317,6 +330,7 @@ class DownloadManager extends ChangeNotifier {
         cancelOnError: true,
       );
       await done.future;
+      _completers.remove(task.id);
       await _closeIo(task);
       if (task.status == DownloadStatus.downloading) {
         if (task.total > 0 && task.received < task.total) {
@@ -373,8 +387,11 @@ class DownloadManager extends ChangeNotifier {
     if (task.status != DownloadStatus.downloading) return;
     task.status = DownloadStatus.paused;
     task.speedBps = 0;
+    final done = _completers.remove(task.id);
+    if (done != null && !done.isCompleted) done.complete();
     await _closeIo(task);
     _clients.remove(task.id)?.close();
+    await _runFutures[task.id];
     final f = File(task.path);
     if (await f.exists()) task.received = await f.length();
     await _persist();
@@ -388,14 +405,17 @@ class DownloadManager extends ChangeNotifier {
         task.url.isEmpty) {
       return;
     }
-    unawaited(_run(task));
+    _launch(task);
   }
 
   /// Cancels: stops the stream and deletes the partial file.
   Future<void> cancel(DownloadTask task) async {
     task.status = DownloadStatus.paused; // stop _run from marking failed
+    final done = _completers.remove(task.id);
+    if (done != null && !done.isCompleted) done.complete();
     await _closeIo(task);
     _clients.remove(task.id)?.close();
+    await _runFutures[task.id];
     tasks.remove(task);
     try {
       final f = File(task.path);
