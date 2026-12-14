@@ -20,7 +20,6 @@ class Store extends ChangeNotifier {
   String m3uUrl = '';
   String aspectMode = 'Fit';
   String tvMode = 'auto'; // auto | on | off
-  String tvMode = 'auto'; // auto | on | off
 
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
@@ -34,7 +33,6 @@ class Store extends ChangeNotifier {
         _readList('providers').map((j) => Provider.fromJson(j)).toList();
     m3uUrl = _prefs.getString('m3uUrl') ?? '';
     aspectMode = _prefs.getString('aspectMode') ?? 'Fit';
-    tvMode = _prefs.getString('tvMode') ?? 'auto';
     tvMode = _prefs.getString('tvMode') ?? 'auto';
     ready = true;
     notifyListeners();
