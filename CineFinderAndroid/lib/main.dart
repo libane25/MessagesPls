@@ -8,12 +8,14 @@ import 'screens/library.dart';
 import 'screens/live.dart';
 import 'screens/search.dart';
 import 'store.dart';
+import 'tv.dart';
 import 'widgets.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   await Store.instance.init();
+  await TvController.instance.init(Store.instance.tvMode);
   await DownloadManager.instance.init();
   runApp(const CineFinderApp());
 }
@@ -63,7 +65,18 @@ class _ShellState extends State<Shell> {
       const LibraryScreen(),
       const ProvidersScreen(),
     ];
-    return Scaffold(
+    return AnimatedBuilder(
+      animation: TvController.instance,
+      builder: (context, _) {
+        if (TvController.instance.isTv) {
+          return Scaffold(
+            body: Row(children: [
+              _tvRail(),
+              Expanded(child: IndexedStack(index: _index, children: pages)),
+            ]),
+          );
+        }
+        return Scaffold(
       extendBody: true,
       body: IndexedStack(index: _index, children: pages),
       bottomNavigationBar: SafeArea(
@@ -89,6 +102,85 @@ class _ShellState extends State<Shell> {
             ],
           ),
         ),
+      ),
+        );
+      },
+    );
+  }
+
+  /// 10-foot glass side rail for Android TV (D-pad focusable).
+  Widget _tvRail() {
+    return Container(
+      width: 232,
+      margin: const EdgeInsets.fromLTRB(18, 18, 6, 18),
+      child: Glass(
+        radius: 32,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 22),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 2, 12, 24),
+            child: Row(children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  gradient: const LinearGradient(
+                      colors: [Color(0xFF1E1B4B), kAccent]),
+                ),
+                child: const Icon(Icons.play_arrow, size: 24),
+              ),
+              const SizedBox(width: 12),
+              const Text('CineFinder',
+                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 21)),
+            ]),
+          ),
+          for (var i = 0; i < _tabs.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: TvFocusable(
+                autofocus: i == 0,
+                radius: 20,
+                onTap: () => setState(() => _index = i),
+                onFocus: () => setState(() => _index = i),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 220),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  decoration: BoxDecoration(
+                    color: _index == i
+                        ? kAccent.withValues(alpha: 0.85)
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Row(children: [
+                    Icon(_index == i ? _tabs[i].$2 : _tabs[i].$1,
+                        size: 26,
+                        color: _index == i
+                            ? Colors.white
+                            : Colors.white.withValues(alpha: 0.7)),
+                    const SizedBox(width: 14),
+                    Text(_tabs[i].$3,
+                        style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: _index == i
+                                ? FontWeight.w800
+                                : FontWeight.w600,
+                            color: _index == i
+                                ? Colors.white
+                                : Colors.white.withValues(alpha: 0.75))),
+                  ]),
+                ),
+              ),
+            ),
+          const Spacer(),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Text('OK select · Back exits',
+                style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.45), fontSize: 12.5)),
+          ),
+        ]),
       ),
     );
   }
