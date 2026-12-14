@@ -384,3 +384,38 @@ class EmptyState extends StatelessWidget {
     );
   }
 }
+
+
+/// Large, animated focus surface for Android TV remote navigation.
+class TvFocusable extends StatefulWidget {
+  final Widget child;
+  final VoidCallback onTap;
+  final VoidCallback? onFocus;
+  final bool autofocus;
+  final double radius;
+  const TvFocusable({super.key, required this.child, required this.onTap,
+    this.onFocus, this.autofocus = false, this.radius = 18});
+  @override
+  State<TvFocusable> createState() => _TvFocusableState();
+}
+class _TvFocusableState extends State<TvFocusable> {
+  bool _focused = false;
+  @override
+  Widget build(BuildContext context) => Focus(
+    autofocus: widget.autofocus,
+    onFocusChange: (v) { setState(() => _focused = v); if (v) widget.onFocus?.call(); },
+    child: InkWell(
+      onTap: widget.onTap,
+      borderRadius: BorderRadius.circular(widget.radius),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(widget.radius),
+          border: Border.all(color: _focused ? kAccent : Colors.transparent, width: 3),
+          boxShadow: _focused ? [BoxShadow(color: kAccent.withValues(alpha: .35), blurRadius: 18)] : [],
+        ),
+        child: widget.child,
+      ),
+    ),
+  );
+}
