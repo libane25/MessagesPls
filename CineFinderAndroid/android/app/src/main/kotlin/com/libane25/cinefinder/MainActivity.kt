@@ -1,6 +1,10 @@
 package com.libane25.cinefinder
 
 import android.app.PictureInPictureParams
+import android.app.UiModeManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
@@ -15,6 +19,14 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cinefinder/system")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "isTelevision" -> {
+                        val uiMode = getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
+                        val isTv = uiMode.currentModeType ==
+                            Configuration.UI_MODE_TYPE_TELEVISION ||
+                            packageManager.hasSystemFeature(
+                                PackageManager.FEATURE_LEANBACK)
+                        result.success(isTv)
+                    }
                     "getFreeBytes" -> {
                         try {
                             val stat = StatFs(Environment.getDataDirectory().path)
