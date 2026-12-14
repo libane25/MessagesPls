@@ -53,9 +53,12 @@ class MetaItem {
       id: _s(j['id']) ?? _s(j['imdb_id']) ?? '',
       type: _s(j['type']) ?? 'movie',
       name: _s(j['name']) ?? 'Untitled',
-      poster: _s(j['poster']),
-      background: _s(j['background']),
-      logo: _s(j['logo']),
+      poster: _s(j['poster']) ??
+          _s(j['cover']) ??
+          _s(j['coverUrl']) ??
+          _s(j['subjectCoverUrl']),
+      background: _s(j['background']) ?? _s(j['bannerImage']),
+      logo: _s(j['logo']) ?? _s(j['logoUrl']),
       year: _s(j['year']),
       releaseInfo: _s(j['releaseInfo']),
       rating: double.tryParse(_s(j['imdbRating']) ?? ''),
