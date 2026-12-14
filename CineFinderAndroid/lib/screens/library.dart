@@ -41,7 +41,7 @@ class LibraryScreen extends StatelessWidget {
     required Future<void> Function(String) onPick,
   }) {
     return ListTile(
-      leading: Icon(icon),
+      leading: SettingsIcon(icon),
       title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
       subtitle: Text(languageLabel(value)),
       trailing: const Icon(Icons.chevron_right),
@@ -61,9 +61,8 @@ class LibraryScreen extends StatelessWidget {
               if (allowNone)
                 ListTile(
                   title: const Text('None'),
-                  trailing: value == kNoLanguage
-                      ? const Icon(Icons.check)
-                      : null,
+                  trailing:
+                      value == kNoLanguage ? const Icon(Icons.check) : null,
                   onTap: () {
                     onPick(kNoLanguage);
                     Navigator.pop(ctx);
@@ -72,8 +71,7 @@ class LibraryScreen extends StatelessWidget {
               for (final lang in kLanguages)
                 ListTile(
                   title: Text(lang.label),
-                  trailing:
-                      value == lang.code ? const Icon(Icons.check) : null,
+                  trailing: value == lang.code ? const Icon(Icons.check) : null,
                   onTap: () {
                     onPick(lang.code);
                     Navigator.pop(ctx);
@@ -165,7 +163,7 @@ class LibraryScreen extends StatelessWidget {
                 child: Card(
                   child: Column(children: [
                     ListTile(
-                      leading: const Icon(Icons.extension_outlined),
+                      leading: const SettingsIcon(Icons.extension_rounded),
                       title: const Text('Stream providers'),
                       subtitle:
                           Text('${store.providers.length} add-on(s) installed'),
@@ -182,7 +180,7 @@ class LibraryScreen extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           Row(children: [
-                            const Icon(Icons.tv_outlined),
+                            const SettingsIcon(Icons.tv_rounded),
                             const SizedBox(width: 16),
                             Expanded(
                               child: Column(
@@ -226,7 +224,7 @@ class LibraryScreen extends StatelessWidget {
                     ),
                     _languageTile(
                       context,
-                      icon: Icons.audiotrack_outlined,
+                      icon: Icons.audiotrack_rounded,
                       title: 'Preferred audio language',
                       value: store.audioLanguage,
                       allowNone: false,
@@ -234,14 +232,14 @@ class LibraryScreen extends StatelessWidget {
                     ),
                     _languageTile(
                       context,
-                      icon: Icons.subtitles_outlined,
+                      icon: Icons.subtitles_rounded,
                       title: 'Preferred subtitle language',
                       value: store.subtitleLanguage,
                       allowNone: true,
                       onPick: store.setSubtitleLanguage,
                     ),
                     SwitchListTile(
-                      secondary: const Icon(Icons.skip_next_outlined),
+                      secondary: const SettingsIcon(Icons.skip_next_rounded),
                       title: const Text('Auto-play next episode'),
                       subtitle: const Text(
                           'Countdown at episode end; cancel any time'),
@@ -254,7 +252,7 @@ class LibraryScreen extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           Row(children: [
-                            const Icon(Icons.fast_forward_outlined),
+                            const SettingsIcon(Icons.fast_forward_rounded),
                             const SizedBox(width: 16),
                             Expanded(
                               child: Column(
@@ -278,10 +276,21 @@ class LibraryScreen extends StatelessWidget {
                           ]),
                           const SizedBox(height: 12),
                           SegmentedButton<int>(
+                            // No checkmark: it squeezed "10s" into two
+                            // lines ("10\ns") on phone width.
+                            showSelectedIcon: false,
+                            style: const ButtonStyle(
+                              padding: WidgetStatePropertyAll(
+                                  EdgeInsets.symmetric(horizontal: 8)),
+                              textStyle: WidgetStatePropertyAll(
+                                  TextStyle(fontSize: 14)),
+                            ),
                             segments: [
                               for (final sec in kSeekOptions)
                                 ButtonSegment(
-                                    value: sec, label: Text('${sec}s')),
+                                    value: sec,
+                                    label: Text('${sec}s',
+                                        maxLines: 1, softWrap: false)),
                             ],
                             selected: {store.seekSeconds},
                             onSelectionChanged: (sel) =>
@@ -291,7 +300,7 @@ class LibraryScreen extends StatelessWidget {
                       ),
                     ),
                     ListTile(
-                      leading: const Icon(Icons.qr_code_2_outlined),
+                      leading: const SettingsIcon(Icons.qr_code_2_rounded),
                       title: const Text('Receive from phone'),
                       subtitle: const Text(
                           'Show a QR code; phone sends providers, Live TV, '
@@ -304,7 +313,7 @@ class LibraryScreen extends StatelessWidget {
                       ),
                     ),
                     ListTile(
-                      leading: const Icon(Icons.send_to_mobile_outlined),
+                      leading: const SettingsIcon(Icons.send_to_mobile_rounded),
                       title: const Text('Send to TV'),
                       subtitle: const Text('Scan the QR code shown on your TV'),
                       trailing: const Icon(Icons.chevron_right),
@@ -315,7 +324,7 @@ class LibraryScreen extends StatelessWidget {
                       ),
                     ),
                     ListTile(
-                      leading: const Icon(Icons.backup_outlined),
+                      leading: const SettingsIcon(Icons.cloud_upload_rounded),
                       title: const Text('Export backup'),
                       subtitle: const Text(
                           'Save providers, My List, Continue Watching and '
@@ -336,7 +345,7 @@ class LibraryScreen extends StatelessWidget {
                       },
                     ),
                     ListTile(
-                      leading: const Icon(Icons.restore_outlined),
+                      leading: const SettingsIcon(Icons.cloud_download_rounded),
                       title: const Text('Import backup'),
                       subtitle:
                           const Text('Restore from a CineFinder backup file'),
@@ -358,7 +367,7 @@ class LibraryScreen extends StatelessWidget {
                       },
                     ),
                     ListTile(
-                      leading: const Icon(Icons.history),
+                      leading: const SettingsIcon(Icons.history_rounded),
                       title: const Text('Clear viewing history'),
                       onTap: () async {
                         await store.clearHistory();
@@ -368,9 +377,9 @@ class LibraryScreen extends StatelessWidget {
                       },
                     ),
                     const ListTile(
-                      leading: Icon(Icons.info_outline),
+                      leading: SettingsIcon(Icons.info_rounded),
                       title: Text('CineFinder for Android'),
-                      subtitle: Text('Version 1.3.0 · Catalogue by Cinemeta · '
+                      subtitle: Text('Version 1.3.1 · Catalogue by Cinemeta · '
                           'Streams come from providers you add.'),
                     ),
                   ]),
@@ -514,7 +523,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                   Card(
                     margin: const EdgeInsets.symmetric(vertical: 4),
                     child: ListTile(
-                      leading: const Icon(Icons.extension_outlined),
+                      leading: const SettingsIcon(Icons.extension_rounded),
                       title: Text(p.name),
                       subtitle: Text(
                         '${p.resources.join(', ')}\n${p.manifestUrl}',

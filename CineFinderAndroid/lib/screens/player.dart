@@ -148,7 +148,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) => _save());
   }
 
-
   int get _seekStep => Store.instance.seekSeconds;
 
   /// Apply preferred audio/subtitle language once real tracks arrive.
@@ -156,12 +155,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
   void _onTracks(Tracks tracks) {
     _tracks = tracks;
     if (_appliedTrackPrefs) return;
-    final audio = tracks.audio
-        .where((t) => t.id != 'auto' && t.id != 'no')
-        .toList();
-    final subs = tracks.subtitle
-        .where((t) => t.id != 'auto' && t.id != 'no')
-        .toList();
+    final audio =
+        tracks.audio.where((t) => t.id != 'auto' && t.id != 'no').toList();
+    final subs =
+        tracks.subtitle.where((t) => t.id != 'auto' && t.id != 'no').toList();
     if (audio.isEmpty && subs.isEmpty) return;
     _appliedTrackPrefs = true;
     final store = Store.instance;
@@ -176,7 +173,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
       }
     } else if (_cues.isEmpty && !_externalAssActive) {
       final si = pickPreferredTrackIndex(
-        [for (final t in subs) (id: t.id, language: t.language, title: t.title)],
+        [
+          for (final t in subs) (id: t.id, language: t.language, title: t.title)
+        ],
         store.subtitleLanguage,
       );
       if (si != null) {
@@ -470,8 +469,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       final label = path.split('/').last;
       if (isAssSubtitle(label)) {
         // libmpv/libass renders styled ASS/SSA natively.
-        await _player.setSubtitleTrack(
-            SubtitleTrack.uri(path, title: label));
+        await _player.setSubtitleTrack(SubtitleTrack.uri(path, title: label));
         if (!mounted) return;
         setState(() {
           _cues = const [];
@@ -503,7 +501,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       style: TextStyle(
                           fontWeight: FontWeight.w800, fontSize: 18))),
               ListTile(
-                leading: const Icon(Icons.subtitles_off_outlined),
+                leading: const SettingsIcon(Icons.subtitles_off_rounded),
                 title: const Text('Off'),
                 trailing: _cues.isEmpty ? const Icon(Icons.check) : null,
                 onTap: () {
@@ -519,13 +517,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
               for (final track in _tracks.subtitle
                   .where((t) => t.id != 'auto' && t.id != 'no'))
                 ListTile(
-                  leading: const Icon(Icons.closed_caption_outlined),
+                  leading: const SettingsIcon(Icons.closed_caption_rounded),
                   title: Text(track.title ??
                       (track.language == null
                           ? 'Embedded subtitle'
-                          : languageLabel(
-                              normalizeLanguage(track.language) ??
-                                  track.language!))),
+                          : languageLabel(normalizeLanguage(track.language) ??
+                              track.language!))),
                   subtitle: track.codec == null
                       ? null
                       : Text(track.codec!.toUpperCase()),
@@ -541,7 +538,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 ),
               for (final opt in _subtitleOptions)
                 ListTile(
-                  leading: const Icon(Icons.subtitles_outlined),
+                  leading: const SettingsIcon(Icons.subtitles_rounded),
                   title: Text(opt.label),
                   trailing: _subtitleLabel == opt.label
                       ? const Icon(Icons.check)
@@ -552,7 +549,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   },
                 ),
               ListTile(
-                leading: const Icon(Icons.folder_open_outlined),
+                leading: const SettingsIcon(Icons.folder_open_rounded),
                 title: const Text('Load subtitle file (.srt/.vtt/.ass)…'),
                 onTap: () {
                   Navigator.pop(ctx);
@@ -712,7 +709,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       style: const TextStyle(fontWeight: FontWeight.w700)),
                 ),
               ),
-
             if (_nextEpisode != null)
               Positioned(
                 right: 24,

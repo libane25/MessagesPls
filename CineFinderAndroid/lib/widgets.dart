@@ -70,6 +70,28 @@ ThemeData cineTheme() {
   );
 }
 
+/// Material 3 settings-row icon: rounded/filled glyph inside a tonal
+/// squircle container (secondaryContainer / onSecondaryContainer),
+/// consistent 40dp size across all settings rows.
+class SettingsIcon extends StatelessWidget {
+  final IconData icon;
+  const SettingsIcon(this.icon, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: 40,
+      height: 40,
+      decoration: BoxDecoration(
+        color: scheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Icon(icon, size: 22, color: scheme.onSecondaryContainer),
+    );
+  }
+}
+
 /// Frosted-glass container: blur + translucent fill + hairline highlight,
 /// the "iOS 27 glassy" look applied to Material 3 surfaces.
 class Glass extends StatelessWidget {
@@ -130,7 +152,6 @@ PreferredSizeWidget glassAppBar(BuildContext context, String title,
     ),
   );
 }
-
 
 /// D-pad focus wrapper: scale + accent glow when focused (TV), plain
 /// tap target on phone. Enter/Select/Space activates.
@@ -220,7 +241,8 @@ class PosterImage extends StatelessWidget {
   final double? width;
   final double? height;
   final double radius;
-  const PosterImage({super.key, this.url, this.width, this.height, this.radius = 16});
+  const PosterImage(
+      {super.key, this.url, this.width, this.height, this.radius = 16});
 
   @override
   Widget build(BuildContext context) {
@@ -266,54 +288,73 @@ class PosterCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: width,
-      child: TvFocusable(
-        onTap: onTap,
-        onFocus: onFocus,
-        child: Padding(
-          padding: const EdgeInsets.all(3),
-          child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Stack(
+    // Grid callers pass width: double.infinity to fill their cell. Deriving
+    // the poster height from that (width * 1.5) gave an infinite height and
+    // collapsed the whole grid (blank search results). Resolve a finite
+    // width from the incoming constraints instead.
+    return LayoutBuilder(builder: (context, constraints) {
+      final effectiveWidth = width.isFinite
+          ? width
+          : (constraints.maxWidth.isFinite ? constraints.maxWidth : 128.0);
+      return SizedBox(
+        width: effectiveWidth,
+        child: TvFocusable(
+          onTap: onTap,
+          onFocus: onFocus,
+          child: Padding(
+            padding: const EdgeInsets.all(3),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                PosterImage(url: item.posterLarge, width: width, height: width * 1.5),
-                if (item.rating != null)
-                  Positioned(
-                    top: 6,
-                    left: 6,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.65),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Row(mainAxisSize: MainAxisSize.min, children: [
-                        const Icon(Icons.star, size: 12, color: Color(0xFFFACC15)),
-                        const SizedBox(width: 3),
-                        Text(item.rating!.toStringAsFixed(1),
-                            style: const TextStyle(
-                                fontSize: 11, fontWeight: FontWeight.w700)),
-                      ]),
+                Stack(
+                  children: [
+                    AspectRatio(
+                      aspectRatio: 2 / 3,
+                      child: PosterImage(
+                          url: item.posterLarge,
+                          width: effectiveWidth,
+                          height: effectiveWidth * 1.5),
                     ),
-                  ),
+                    if (item.rating != null)
+                      Positioned(
+                        top: 6,
+                        left: 6,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.65),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            const Icon(Icons.star,
+                                size: 12, color: Color(0xFFFACC15)),
+                            const SizedBox(width: 3),
+                            Text(item.rating!.toStringAsFixed(1),
+                                style: const TextStyle(
+                                    fontSize: 11, fontWeight: FontWeight.w700)),
+                          ]),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 7),
+                Text(item.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w600, fontSize: 13.5)),
+                if (item.yearLabel.isNotEmpty)
+                  Text(item.yearLabel,
+                      style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.55),
+                          fontSize: 12)),
               ],
             ),
-            const SizedBox(height: 7),
-            Text(item.name,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-            if (item.yearLabel.isNotEmpty)
-              Text(item.yearLabel,
-                  style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.55), fontSize: 12)),
-          ],
           ),
         ),
-      ),
-    );
+      );
+    });
   }
 }
 
@@ -410,8 +451,7 @@ class Top10Row extends StatelessWidget {
                       ..color = kAccent,
                   ),
                 ),
-                PosterImage(
-                    url: items[i].posterLarge, width: 118, height: 177),
+                PosterImage(url: items[i].posterLarge, width: 118, height: 177),
               ]),
             ),
           ),
@@ -462,7 +502,11 @@ class EmptyState extends StatelessWidget {
   final String? message;
   final Widget? action;
   const EmptyState(
-      {super.key, required this.icon, required this.title, this.message, this.action});
+      {super.key,
+      required this.icon,
+      required this.title,
+      this.message,
+      this.action});
 
   @override
   Widget build(BuildContext context) {
@@ -474,7 +518,8 @@ class EmptyState extends StatelessWidget {
           const SizedBox(height: 14),
           Text(title,
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+              style:
+                  const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
           if (message != null) ...[
             const SizedBox(height: 8),
             Text(message!,
