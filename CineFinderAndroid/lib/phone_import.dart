@@ -9,6 +9,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'store.dart';
+import 'debrid.dart';
 import 'widgets.dart';
 
 /// Phone → TV settings import over the local network.
@@ -119,6 +120,7 @@ Future<ImportSession> startImportServer(
       }
       final payload = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
       final counts = await Store.instance.mergePayload(payload);
+      counts['debridAccounts'] = await DebridService.instance.importTokens(payload['debridTokens']);
       session.used = true;
       await reply(200, {'ok': true, 'counts': counts});
       onImported(counts);
@@ -141,7 +143,10 @@ Future<Map<String, int>> sendToTv({
   final res = await http
       .post(uri,
           headers: {'Content-Type': 'application/json'},
-          body: jsonEncode(Store.instance.exportPayload()))
+          body: jsonEncode({
+            ...Store.instance.exportPayload(),
+            'debridTokens': await DebridService.instance.exportTokens(),
+          }))
       .timeout(const Duration(seconds: 15));
   final body = jsonDecode(res.body) as Map<String, dynamic>;
   if (res.statusCode != 200 || body['ok'] != true) {
@@ -154,7 +159,8 @@ Future<Map<String, int>> sendToTv({
 String countsText(Map<String, int> c) =>
     '${c['providers'] ?? 0} providers · ${c['myList'] ?? 0} saved · '
     '${c['continueWatching'] ?? 0} continue watching'
-    '${(c['liveTv'] ?? 0) > 0 ? ' · Live TV playlist' : ''}';
+    '${(c['liveTv'] ?? 0) > 0 ? ' · Live TV playlist' : ''}'
+    '${(c['debridAccounts'] ?? 0) > 0 ? ' · ${c['debridAccounts']} debrid accounts' : ''}';
 
 /// TV side: QR + code, waits for the phone.
 class ReceiveFromPhoneScreen extends StatefulWidget {
