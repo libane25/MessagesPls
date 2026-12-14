@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../api.dart';
+import '../tv.dart';
 import '../models.dart';
 import '../widgets.dart';
 import 'detail.dart';
@@ -135,8 +136,8 @@ class _SearchScreenState extends State<SearchScreen> {
                   : GridView.builder(
                       padding: const EdgeInsets.fromLTRB(18, 18, 18, 120),
                       gridDelegate:
-                          const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 3,
+                          SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: TvController.instance.isTv ? 6 : 3,
                         mainAxisSpacing: 16,
                         crossAxisSpacing: 12,
                         childAspectRatio: 0.52,

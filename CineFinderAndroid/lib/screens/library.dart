@@ -2,6 +2,8 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../api.dart';
+import '../phone_import.dart';
+import '../tv.dart';
 import '../store.dart';
 import '../widgets.dart';
 import 'detail.dart';
@@ -119,6 +121,51 @@ class LibraryScreen extends StatelessWidget {
                       ),
                     ),
                     ListTile(
+                      leading: const Icon(Icons.tv_outlined),
+                      title: const Text('Android TV mode'),
+                      subtitle: Text(TvController.instance.detectedTv
+                          ? 'TV detected on this device'
+                          : 'Auto-detect, or force on/off'),
+                      trailing: SegmentedButton<String>(
+                        segments: const [
+                          ButtonSegment(value: 'auto', label: Text('Auto')),
+                          ButtonSegment(value: 'on', label: Text('On')),
+                          ButtonSegment(value: 'off', label: Text('Off')),
+                        ],
+                        selected: {store.tvMode},
+                        onSelectionChanged: (sel) async {
+                          await store.setTvMode(sel.first);
+                          TvController.instance.setMode(TvMode.values
+                              .firstWhere((m) => m.name == sel.first));
+                        },
+                      ),
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.qr_code_2_outlined),
+                      title: const Text('Receive from phone'),
+                      subtitle: const Text(
+                          'Show a QR code; phone sends providers, Live TV, '
+                          'My List and Continue Watching'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => const ReceiveFromPhoneScreen()),
+                      ),
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.send_to_mobile_outlined),
+                      title: const Text('Send to TV'),
+                      subtitle: const Text(
+                          'Scan the QR code shown on your TV'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => const SendToTvScreen()),
+                      ),
+                    ),
+                    ListTile(
                       leading: const Icon(Icons.history),
                       title: const Text('Clear viewing history'),
                       onTap: () async {
@@ -132,7 +179,7 @@ class LibraryScreen extends StatelessWidget {
                       leading: Icon(Icons.info_outline),
                       title: Text('CineFinder for Android'),
                       subtitle: Text(
-                          'Version 1.0.0 · Catalogue by Cinemeta · '
+                          'Version 1.1.0 · Catalogue by Cinemeta · '
                           'Streams come from providers you add.'),
                     ),
                   ]),

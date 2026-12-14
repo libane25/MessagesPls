@@ -371,7 +371,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final posMs = _position.inMilliseconds.toDouble().clamp(0.0, maxMs > 0 ? maxMs : 1.0);
     return Scaffold(
       backgroundColor: Colors.black,
-      body: GestureDetector(
+      body: Focus(
+        autofocus: true,
+        onKeyEvent: _onRemoteKey,
+        child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: _toggleControls,
         onDoubleTapDown: (details) {
@@ -554,7 +557,71 @@ class _PlayerScreenState extends State<PlayerScreen> {
             ),
           ),
         ]),
+        ),
       ),
     );
+  }
+
+  /// TV remote: OK play/pause, ◀ ▶ seek, ▲ ▼ volume, Back exits,
+  /// media keys. When controls are visible, D-pad moves focus between
+  /// buttons instead (arrows ignored here).
+  KeyEventResult _onRemoteKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    void show() {
+      if (!_showControls) setState(() => _showControls = true);
+      _scheduleHide();
+    }
+
+    if (key == LogicalKeyboardKey.mediaPlayPause ||
+        key == LogicalKeyboardKey.mediaPlay ||
+        key == LogicalKeyboardKey.mediaPause) {
+      _player.playOrPause();
+      show();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.mediaFastForward) {
+      _seekBy(30);
+      show();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.mediaRewind) {
+      _seekBy(-30);
+      show();
+      return KeyEventResult.handled;
+    }
+    if (!_showControls) {
+      if (key == LogicalKeyboardKey.enter ||
+          key == LogicalKeyboardKey.select ||
+          key == LogicalKeyboardKey.space ||
+          key == LogicalKeyboardKey.gameButtonA) {
+        _player.playOrPause();
+        show();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowLeft) {
+        _seekBy(-10);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowRight) {
+        _seekBy(10);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowUp) {
+        _volume = (_volume + 5).clamp(0, 100);
+        _player.setVolume(_volume);
+        _showIndicator('Volume ${_volume.round()}%');
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowDown) {
+        _volume = (_volume - 5).clamp(0, 100);
+        _player.setVolume(_volume);
+        _showIndicator('Volume ${_volume.round()}%');
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
   }
 }

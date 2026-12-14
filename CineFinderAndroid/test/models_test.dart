@@ -1,5 +1,8 @@
 import 'package:cinefinder/api.dart';
 import 'package:cinefinder/models.dart';
+import 'package:cinefinder/store.dart';
+import 'package:cinefinder/tv.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -47,5 +50,62 @@ https://x/two.m3u8
         'https://example.com/addon/manifest.json');
     expect(Api.normalizeManifestUrl('https://x/manifest.json'),
         'https://x/manifest.json');
+  });
+
+  test('tv mode override logic', () {
+    final tv = TvController.instance;
+    tv.detectedTv = true;
+    tv.mode = TvMode.auto;
+    expect(tv.isTv, isTrue);
+    tv.mode = TvMode.off;
+    expect(tv.isTv, isFalse);
+    tv.detectedTv = false;
+    tv.mode = TvMode.on;
+    expect(tv.isTv, isTrue);
+    tv.mode = TvMode.auto;
+  });
+
+  test('phone import merge dedupes and newest continue wins', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = Store.instance;
+    await store.init();
+    await store.addProvider(const Provider(
+        name: 'A', manifestUrl: 'https://a/manifest.json'));
+    final counts = await store.mergePayload({
+      'providers': [
+        {'name': 'A', 'manifestUrl': 'https://a/manifest.json'},
+        {'name': 'B', 'manifestUrl': 'https://b/manifest.json'},
+      ],
+      'myList': [
+        {'id': 'tt1', 'type': 'movie', 'name': 'One'},
+        {'id': 'tt1', 'type': 'movie', 'name': 'One'},
+      ],
+      'continueWatching': [
+        {
+          'id': 'tt1', 'type': 'movie', 'name': 'One',
+          'positionSec': 600, 'durationSec': 3600, 'updatedAt': 2000,
+        },
+      ],
+      'm3uUrl': 'https://x/list.m3u',
+      'settings': {'aspectMode': 'Fill'},
+    });
+    expect(counts['providers'], 1);
+    expect(counts['myList'], 1);
+    expect(counts['liveTv'], 1);
+    expect(store.providers.length, 2);
+    expect(store.m3uUrl, 'https://x/list.m3u');
+    expect(store.aspectMode, 'Fill');
+    // Older continue entry must not overwrite newer.
+    await store.mergePayload({
+      'continueWatching': [
+        {
+          'id': 'tt1', 'type': 'movie', 'name': 'One',
+          'positionSec': 60, 'durationSec': 3600, 'updatedAt': 1000,
+        },
+      ],
+    });
+    expect(store.continueFor('tt1')!.positionSec, 600);
+    // Export round-trips providers.
+    expect((store.exportPayload()['providers'] as List).length, 2);
   });
 }

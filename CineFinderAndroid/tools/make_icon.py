@@ -54,6 +54,31 @@ def main():
     fg = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
     draw_mark(fg, SIZE // 2, SIZE // 2, int(SIZE * 0.27))
     fg.save(os.path.join(assets, "icon_foreground.png"))
+    # Android TV banner 320x180 (leanback launcher), generated in CI so
+    # no binary is committed.
+    banner = Image.new("RGB", (320, 180), NAVY)
+    bpx = banner.load()
+    for y in range(180):
+        c = lerp(NAVY, (49, 46, 129), y / 180)
+        for x in range(320):
+            bpx[x, y] = c
+    draw_mark(banner, 82, 90, 52)
+    bd = ImageDraw.Draw(banner)
+    try:
+        from PIL import ImageFont
+        font = ImageFont.truetype(
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 34)
+        small = ImageFont.truetype(
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 17)
+    except Exception:
+        font = small = None
+    bd.text((150, 58), "CineFinder", fill=(255, 255, 255), font=font)
+    bd.text((152, 104), "Movies · Series · Live TV",
+            fill=(196, 181, 253), font=small)
+    drawable = os.path.join(here, "..", "android", "app", "src", "main",
+                            "res", "drawable")
+    os.makedirs(drawable, exist_ok=True)
+    banner.save(os.path.join(drawable, "tv_banner.png"))
     print("icons written to", assets)
 
 

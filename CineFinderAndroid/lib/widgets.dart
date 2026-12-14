@@ -2,8 +2,10 @@ import 'dart:ui';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'models.dart';
+import 'tv.dart';
 
 const kAccent = Color(0xFF8B5CF6);
 const kAccent2 = Color(0xFF6366F1);
@@ -60,6 +62,7 @@ ThemeData cineTheme() {
         borderSide: const BorderSide(color: kAccent),
       ),
     ),
+    focusColor: kAccent.withValues(alpha: 0.35),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -128,6 +131,90 @@ PreferredSizeWidget glassAppBar(BuildContext context, String title,
   );
 }
 
+
+/// D-pad focus wrapper: scale + accent glow when focused (TV), plain
+/// tap target on phone. Enter/Select/Space activates.
+class TvFocusable extends StatefulWidget {
+  final Widget child;
+  final VoidCallback? onTap;
+  final VoidCallback? onFocus;
+  final bool autofocus;
+  final double radius;
+  const TvFocusable({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.onFocus,
+    this.autofocus = false,
+    this.radius = 16,
+  });
+
+  @override
+  State<TvFocusable> createState() => _TvFocusableState();
+}
+
+class _TvFocusableState extends State<TvFocusable> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tv = TvController.instance.isTv;
+    return Focus(
+      autofocus: widget.autofocus,
+      onFocusChange: (f) {
+        setState(() => _focused = f);
+        if (f) {
+          widget.onFocus?.call();
+          if (tv) {
+            Scrollable.ensureVisible(context,
+                alignment: 0.5,
+                duration: const Duration(milliseconds: 260),
+                curve: Curves.easeOut);
+          }
+        }
+      },
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent &&
+            (event.logicalKey == LogicalKeyboardKey.enter ||
+                event.logicalKey == LogicalKeyboardKey.select ||
+                event.logicalKey == LogicalKeyboardKey.space ||
+                event.logicalKey == LogicalKeyboardKey.gameButtonA)) {
+          widget.onTap?.call();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedScale(
+          scale: tv && _focused ? 1.07 : 1.0,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(widget.radius),
+              border: Border.all(
+                color: tv && _focused ? kAccent : Colors.transparent,
+                width: 3,
+              ),
+              boxShadow: tv && _focused
+                  ? [
+                      BoxShadow(
+                          color: kAccent.withValues(alpha: 0.55),
+                          blurRadius: 22,
+                          spreadRadius: 2)
+                    ]
+                  : const [],
+            ),
+            child: widget.child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class PosterImage extends StatelessWidget {
   final String? url;
   final double? width;
@@ -168,17 +255,25 @@ class PosterImage extends StatelessWidget {
 class PosterCard extends StatelessWidget {
   final MetaItem item;
   final VoidCallback onTap;
+  final VoidCallback? onFocus;
   final double width;
-  const PosterCard({super.key, required this.item, required this.onTap, this.width = 128});
+  const PosterCard(
+      {super.key,
+      required this.item,
+      required this.onTap,
+      this.onFocus,
+      this.width = 128});
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
       width: width,
-      child: InkWell(
+      child: TvFocusable(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Column(
+        onFocus: onFocus,
+        child: Padding(
+          padding: const EdgeInsets.all(3),
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Stack(
@@ -215,6 +310,7 @@ class PosterCard extends StatelessWidget {
                   style: TextStyle(
                       color: Colors.white.withValues(alpha: 0.55), fontSize: 12)),
           ],
+          ),
         ),
       ),
     );
@@ -225,41 +321,49 @@ class SectionRow extends StatelessWidget {
   final String title;
   final List<MetaItem> items;
   final void Function(MetaItem) onTap;
+  final void Function(MetaItem)? onFocusItem;
   final VoidCallback? onSeeAll;
   const SectionRow({
     super.key,
     required this.title,
     required this.items,
     required this.onTap,
+    this.onFocusItem,
     this.onSeeAll,
   });
 
   @override
   Widget build(BuildContext context) {
     if (items.isEmpty) return const SizedBox.shrink();
+    final tv = TvController.instance.isTv;
+    final cardWidth = tv ? 176.0 : 128.0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(18, 22, 8, 12),
+          padding: EdgeInsets.fromLTRB(tv ? 28 : 18, tv ? 30 : 22, 8, 12),
           child: Row(children: [
             Expanded(
               child: Text(title,
-                  style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+                  style: TextStyle(
+                      fontSize: tv ? 25 : 19, fontWeight: FontWeight.w800)),
             ),
             if (onSeeAll != null)
               TextButton(onPressed: onSeeAll, child: const Text('See all')),
           ]),
         ),
         SizedBox(
-          height: 128 * 1.5 + 52,
+          height: cardWidth * 1.5 + 64,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 18),
+            padding: EdgeInsets.symmetric(horizontal: tv ? 28 : 18),
             itemCount: items.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 12),
-            itemBuilder: (_, i) =>
-                PosterCard(item: items[i], onTap: () => onTap(items[i])),
+            separatorBuilder: (_, __) => SizedBox(width: tv ? 18 : 12),
+            itemBuilder: (_, i) => PosterCard(
+                item: items[i],
+                width: cardWidth,
+                onTap: () => onTap(items[i]),
+                onFocus: () => onFocusItem?.call(items[i])),
           ),
         ),
       ],
@@ -291,9 +395,8 @@ class Top10Row extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 18),
             itemCount: items.length,
             separatorBuilder: (_, __) => const SizedBox(width: 6),
-            itemBuilder: (_, i) => InkWell(
+            itemBuilder: (_, i) => TvFocusable(
               onTap: () => onTap(items[i]),
-              borderRadius: BorderRadius.circular(16),
               child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
                 Text(
                   '${i + 1}',

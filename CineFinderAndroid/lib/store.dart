@@ -19,6 +19,7 @@ class Store extends ChangeNotifier {
   List<Provider> providers = [];
   String m3uUrl = '';
   String aspectMode = 'Fit';
+  String tvMode = 'auto'; // auto | on | off
 
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
@@ -32,6 +33,7 @@ class Store extends ChangeNotifier {
         _readList('providers').map((j) => Provider.fromJson(j)).toList();
     m3uUrl = _prefs.getString('m3uUrl') ?? '';
     aspectMode = _prefs.getString('aspectMode') ?? 'Fit';
+    tvMode = _prefs.getString('tvMode') ?? 'auto';
     ready = true;
     notifyListeners();
   }
@@ -128,5 +130,97 @@ class Store extends ChangeNotifier {
   Future<void> setAspectMode(String mode) async {
     aspectMode = mode;
     await _prefs.setString('aspectMode', mode);
+  }
+  Future<void> setTvMode(String mode) async {
+    tvMode = mode;
+    await _prefs.setString('tvMode', mode);
+    notifyListeners();
+  }
+
+  /// Everything phone→TV import carries. Generic settings only —
+  /// no account credentials are stored by the app.
+  Map<String, dynamic> exportPayload() => {
+        'app': 'cinefinder',
+        'v': 1,
+        'providers': providers.map((e) => e.toJson()).toList(),
+        'myList': myList.map((e) => e.toJson()).toList(),
+        'history': history.map((e) => e.toJson()).toList(),
+        'continueWatching':
+            continueWatching.map((e) => e.toJson()).toList(),
+        'm3uUrl': m3uUrl,
+        'settings': {'aspectMode': aspectMode},
+      };
+
+  /// Merge an imported payload: union by id / manifest URL, newest
+  /// Continue Watching entry wins. Returns per-category counts added.
+  Future<Map<String, int>> mergePayload(Map<String, dynamic> payload) async {
+    List<Map<String, dynamic>> listOf(String key) =>
+        (payload[key] as List? ?? const [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+    final counts = <String, int>{
+      'providers': 0,
+      'myList': 0,
+      'history': 0,
+      'continueWatching': 0,
+      'liveTv': 0,
+    };
+
+    for (final j in listOf('providers')) {
+      final provider = Provider.fromJson(j);
+      if (provider.manifestUrl.isEmpty) continue;
+      if (!providers.any((e) => e.manifestUrl == provider.manifestUrl)) {
+        providers.add(provider);
+        counts['providers'] = counts['providers']! + 1;
+      }
+    }
+    for (final j in listOf('myList')) {
+      final item = MetaItem.fromJson(j);
+      if (item.id.isNotEmpty && !inMyList(item.id)) {
+        myList.add(item);
+        counts['myList'] = counts['myList']! + 1;
+      }
+    }
+    for (final j in listOf('history')) {
+      final item = MetaItem.fromJson(j);
+      if (item.id.isNotEmpty && !history.any((e) => e.id == item.id)) {
+        history.add(item);
+        counts['history'] = counts['history']! + 1;
+      }
+    }
+    if (history.length > 60) history = history.sublist(0, 60);
+    for (final j in listOf('continueWatching')) {
+      final entry = ContinueEntry.fromJson(j);
+      final existing = continueFor(entry.id);
+      if (existing == null) {
+        continueWatching.add(entry);
+        counts['continueWatching'] = counts['continueWatching']! + 1;
+      } else if (entry.updatedAt > existing.updatedAt) {
+        continueWatching.removeWhere((e) => e.id == entry.id);
+        continueWatching.add(entry);
+        counts['continueWatching'] = counts['continueWatching']! + 1;
+      }
+    }
+    continueWatching.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+
+    final incomingM3u = (payload['m3uUrl'] ?? '').toString().trim();
+    if (incomingM3u.isNotEmpty && incomingM3u != m3uUrl) {
+      m3uUrl = incomingM3u;
+      await _prefs.setString('m3uUrl', m3uUrl);
+      counts['liveTv'] = 1;
+    }
+    final settings = payload['settings'];
+    if (settings is Map && settings['aspectMode'] is String) {
+      await setAspectMode(settings['aspectMode'] as String);
+    }
+
+    await _save('providers', providers.map((e) => e.toJson()).toList());
+    await _save('myList', myList.map((e) => e.toJson()).toList());
+    await _save('history', history.map((e) => e.toJson()).toList());
+    await _save(
+        'continueWatching', continueWatching.map((e) => e.toJson()).toList());
+    notifyListeners();
+    return counts;
   }
 }
