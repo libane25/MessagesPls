@@ -77,11 +77,15 @@ final class SignaturePadView: NSView {
     }
 }
 
-final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+struct OutlineEntry { let label: String; let depth: Int; let destination: PDFDestination? }
+
+final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, NSTableViewDataSource, NSTableViewDelegate {
     var window: NSWindow!
     var pdfView: EditorPDFView!
     var thumbnailView: PDFThumbnailView!
-    var outlineView: PDFOutlineView!
+    var outlineView: NSScrollView!
+    var outlineTable: NSTableView!
+    var outlineEntries: [OutlineEntry] = []
     var sidebar: NSView!
     var statusLabel: NSTextField!
     var pageField: NSTextField!
@@ -168,8 +172,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         thumbnailView.pdfView = pdfView
         thumbnailView.thumbnailSize = NSSize(width: 118, height: 152)
         thumbnailView.backgroundColor = NSColor(calibratedWhite: 0.16, alpha: 1)
-        outlineView = PDFOutlineView()
-        outlineView.pdfView = pdfView
+        outlineTable = NSTableView()
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("outline"))
+        col.title = "Bookmarks"; col.width = 220
+        outlineTable.addTableColumn(col)
+        outlineTable.headerView = nil
+        outlineTable.dataSource = self
+        outlineTable.delegate = self
+        outlineTable.target = self
+        outlineTable.action = #selector(outlineClicked)
+        outlineView = NSScrollView()
+        outlineView.documentView = outlineTable
+        outlineView.hasVerticalScroller = true
         outlineView.isHidden = true
         for v in [thumbnailView, outlineView] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -506,6 +520,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         currentURL = url; modified = false
         undoStack.removeAll(); redoStack.removeAll(); searchResults = []; searchIndex = -1
         NSDocumentController.shared.noteNewRecentDocumentURL(url)
+        reloadOutline()
         pdfView.autoScales = true
         if let p = d.page(at: 0) { pdfView.go(to: p) }
         updateStatus()
@@ -513,6 +528,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     func setNewDocument(_ d: PDFDocument) {
         guard confirmDiscardIfNeeded() else { return }
         pdfView.document = d; currentURL = nil; modified = true
+        reloadOutline()
         undoStack.removeAll(); redoStack.removeAll()
         if let p = d.page(at: 0) { pdfView.go(to: p) }
         updateStatus()
@@ -782,7 +798,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             let a = makeAnnotation(path.bounds.insetBy(dx: -4, dy: -4), .ink, page: page)
             a.color = colorWell.color
             let border = PDFBorder(); border.lineWidth = max(1, fontSize / 7); a.border = border
-            a.addBezierPath(path)
+            a.add(path)
             tempAnnotation = a
         case .rect, .ellipse, .replace, .redact, .crop:
             let r = rectFrom(dragStart, point)
@@ -953,6 +969,34 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
     }
 
+    // MARK: Outline (bookmarks)
+    func reloadOutline() {
+        outlineEntries = []
+        func walk(_ node: PDFOutline, depth: Int) {
+            for i in 0..<node.numberOfChildren {
+                guard let child = node.child(at: i) else { continue }
+                outlineEntries.append(OutlineEntry(label: child.label ?? "Untitled", depth: depth, destination: child.destination))
+                walk(child, depth: depth + 1)
+            }
+        }
+        if let root = document?.outlineRoot { walk(root, depth: 0) }
+        outlineTable?.reloadData()
+    }
+    func numberOfRows(in tableView: NSTableView) -> Int { return outlineEntries.count }
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let e = outlineEntries[row]
+        let cell = NSTextField(labelWithString: String(repeating: "    ", count: e.depth) + e.label)
+        cell.font = NSFont.systemFont(ofSize: 11)
+        cell.lineBreakMode = .byTruncatingTail
+        return cell
+    }
+    @objc func outlineClicked() {
+        let row = outlineTable.clickedRow
+        guard row >= 0, row < outlineEntries.count, let dest = outlineEntries[row].destination else { return }
+        pdfView.go(to: dest)
+        updateStatus()
+    }
+
     // MARK: Signature
     func loadSignature() {
         guard let raw = UserDefaults.standard.array(forKey: "signatureStrokes") as? [[[Double]]] else { return }
@@ -996,7 +1040,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             let a = makeAnnotation(path.bounds.insetBy(dx: -3, dy: -3), .ink, page: page)
             a.color = NSColor(calibratedRed: 0.05, green: 0.1, blue: 0.55, alpha: 1)
             let b = PDFBorder(); b.lineWidth = 2; a.border = b
-            a.addBezierPath(path)
+            a.add(path)
         }
     }
 
@@ -1241,7 +1285,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         guard p.runModal() == .OK, let u = p.url else { return }
         var ok = false
         if let filter = QuartzFilter(url: filterURL) {
-            ok = d.write(to: u, withOptions: [.quartzFilterOption: filter])
+            ok = d.write(to: u, withOptions: [PDFDocumentWriteOption(rawValue: "PDFDocumentQuartzFilterOption"): filter])
         }
         if !ok { ok = d.write(to: u) }
         if ok, let attrs = try? FileManager.default.attributesOfItem(atPath: u.path),
