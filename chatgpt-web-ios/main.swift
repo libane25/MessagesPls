@@ -2,7 +2,7 @@ import UIKit
 import WebKit
 import ObjectiveC
 
-// ChatGPT native shell v1.0 — native chrome around chatgpt.com.
+// ChatGPT native shell v1.0.2 — native chrome around chatgpt.com.
 // Native: glass tab bar, pull-to-refresh, haptics, splash, menu/share sheets,
 // keyboard-aware layout, scroll-aware tab bar, real file downloads
 // (blob:/data:/download-attribute/attachment links -> Files + share sheet).
@@ -98,12 +98,12 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     private let home = URL(string: "https://chatgpt.com")!
     private var retryButton: UIButton?
     private var splash: UIView?
-    private var tabBar: UIVisualEffectView!
+    private var tabBar: UIView!
     private var tabBarBottom: NSLayoutConstraint!
     private var webViewBottom: NSLayoutConstraint!
     private var keyboardHeight: CGFloat = 0
     private var tabs: [TabButton] = []
-    private var lastOffsetY: CGFloat = 0
+    private var scrollAnchorY: CGFloat = 0
     private var tabHidden = false
     private let haptic = UIImpactFeedbackGenerator(style: .light)
     private var hasLoadedOnce = false
@@ -144,7 +144,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
         // Native-feel CSS: no tap flash, no scrollbars, smooth momentum.
         let css = """
-        *{-webkit-tap-highlight-color:transparent!important}
+        html,body{-webkit-tap-highlight-color:transparent}
         ::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}
         html{scrollbar-width:none!important;overscroll-behavior-y:none}
         body{-webkit-text-size-adjust:100%}
@@ -152,30 +152,11 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
            own composer background/shadow layer showing below the pill in
            the shortened web view. Kill that layer and composer shadows. */
         #composer-background{display:none!important}
-        form[data-type="unified-composer"],form[data-type="unified-composer"] *,
-        #thread-bottom-container,#thread-bottom-container *,
-        [data-testid="composer"],[data-testid="composer"] *{
-          box-shadow:none!important;filter:none!important}
+        form[data-type="unified-composer"],#thread-bottom-container,
+        [data-testid="composer"]{box-shadow:none!important;filter:none!important}
         """
         let js = """
         var s=document.createElement('style');s.textContent=`\(css)`;document.documentElement.appendChild(s);
-        /* Belt and braces: hide any empty, text-less element straddling the
-           composer's bottom edge at its centre (the peeking tab), whatever
-           ChatGPT renames it to. Real controls/disclaimers carry text. */
-        setInterval(function(){
-          var form=document.querySelector('form[data-type="unified-composer"]')||document.querySelector('form');
-          if(!form) return;
-          var r=form.getBoundingClientRect();
-          if(r.width<200||r.bottom<0||r.bottom>innerHeight) return;
-          var el=document.elementFromPoint(r.left+r.width/2, r.bottom+5);
-          if(!el||el===form||form.contains(el)) return;
-          var er=el.getBoundingClientRect();
-          var txt=(el.innerText||'').trim();
-          if(!txt && er.width>40 && er.width<r.width*0.85 && er.height<140 &&
-             er.top<r.bottom && er.bottom>r.bottom){
-            el.style.setProperty('display','none','important');
-          }
-        },800);
         """
         config.userContentController.addUserScript(
             WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
@@ -232,7 +213,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsLinkPreview = true
-        webView.isOpaque = false
+        webView.isOpaque = true
         webView.backgroundColor = bg
         webView.scrollView.backgroundColor = bg
         webView.scrollView.contentInsetAdjustmentBehavior = .never
@@ -281,9 +262,10 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         observation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
             guard let self = self else { return }
             let p = Float(wv.estimatedProgress)
-            self.progress.setProgress(p, animated: p > self.progress.progress)
-            UIView.animate(withDuration: 0.25) {
-                self.progress.alpha = (p > 0.02 && p < 0.99) ? 1 : 0
+            self.progress.setProgress(p, animated: false)
+            let show: CGFloat = (p > 0.02 && p < 0.99) ? 1 : 0
+            if self.progress.alpha != show {
+                UIView.animate(withDuration: 0.2) { self.progress.alpha = show }
             }
             if p >= 0.99 { self.progress.setProgress(0, animated: false) }
         }
@@ -307,41 +289,44 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     // MARK: Native tab bar (glass pill)
     private func buildTabBar() {
-        tabBar = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+        // Solid dark glass (no live blur): a blur view re-samples the
+        // scrolling web view every frame and is a classic stutter source.
+        tabBar = UIView()
         tabBar.translatesAutoresizingMaskIntoConstraints = false
+        tabBar.backgroundColor = UIColor(white: 0.07, alpha: 0.97)
         tabBar.layer.cornerRadius = 28
         tabBar.layer.cornerCurve = .continuous
-        tabBar.contentView.layer.cornerRadius = 28
-        tabBar.contentView.layer.cornerCurve = .continuous
-        tabBar.contentView.clipsToBounds = true
-        tabBar.contentView.backgroundColor = UIColor(white: 0.05, alpha: 0.55)
         tabBar.layer.borderWidth = 0.5
-        tabBar.layer.borderColor = UIColor(white: 1, alpha: 0.18).cgColor
+        tabBar.layer.borderColor = UIColor(white: 1, alpha: 0.16).cgColor
         tabBar.layer.shadowColor = UIColor.black.cgColor
-        tabBar.layer.shadowOpacity = 0.35
-        tabBar.layer.shadowRadius = 16
-        tabBar.layer.shadowOffset = CGSize(width: 0, height: 6)
+        tabBar.layer.shadowOpacity = 0.25
+        tabBar.layer.shadowRadius = 8
+        tabBar.layer.shadowOffset = CGSize(width: 0, height: 3)
+        tabBar.layer.shouldRasterize = true
+        tabBar.layer.rasterizationScale = UIScreen.main.scale
         view.addSubview(tabBar)
 
+        // Only working actions: History (native menu of your chats),
+        // New, Search chats, Files (downloads menu), Menu (native menu).
         let defs: [(String, String, String)] = [
-            ("home", "Chat", "bubble.left.and.bubble.right.fill"),
+            ("history", "History", "clock.arrow.circlepath"),
             ("new", "New", "square.and.pencil"),
             ("search", "Search", "magnifyingglass"),
-            ("library", "Library", "square.grid.2x2.fill"),
+            ("files", "Files", "folder.fill"),
             ("menu", "Menu", "ellipsis.circle.fill")
         ]
         let stack = UIStackView()
         stack.axis = .horizontal
         stack.distribution = .fillEqually
         stack.translatesAutoresizingMaskIntoConstraints = false
-        tabBar.contentView.addSubview(stack)
+        tabBar.addSubview(stack)
         for (key, title, symbol) in defs {
             let b = TabButton(key: key, title: title, symbol: symbol)
             b.addTarget(self, action: #selector(tabTapped(_:)), for: .touchUpInside)
             tabs.append(b)
             stack.addArrangedSubview(b)
         }
-        tabs.first?.setActive(true)
+        attachMenus()
 
         tabBarBottom = tabBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -6)
         NSLayoutConstraint.activate([
@@ -349,21 +334,25 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             tabBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
             tabBar.heightAnchor.constraint(equalToConstant: 58),
             tabBarBottom,
-            stack.topAnchor.constraint(equalTo: tabBar.contentView.topAnchor, constant: 6),
-            stack.bottomAnchor.constraint(equalTo: tabBar.contentView.bottomAnchor, constant: -6),
-            stack.leadingAnchor.constraint(equalTo: tabBar.contentView.leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: tabBar.contentView.trailingAnchor, constant: -8)
+            stack.topAnchor.constraint(equalTo: tabBar.topAnchor, constant: 6),
+            stack.bottomAnchor.constraint(equalTo: tabBar.bottomAnchor, constant: -6),
+            stack.leadingAnchor.constraint(equalTo: tabBar.leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: tabBar.trailingAnchor, constant: -8)
         ])
     }
 
     private func setTabBarHidden(_ hidden: Bool, animated: Bool = true) {
         guard hidden != tabHidden else { return }
         tabHidden = hidden
-        tabBarBottom.constant = hidden ? 90 : -6
-        updateWebViewBottom()
-        UIView.animate(withDuration: animated ? 0.32 : 0, delay: 0,
-                       usingSpringWithDamping: 0.85, initialSpringVelocity: 0.4,
-                       options: [.curveEaseOut]) { self.view.layoutIfNeeded() }
+        // Transform only (GPU): never resize the web view while scrolling —
+        // resizing WKWebView forces a page reflow every frame = stutter.
+        UIView.animate(withDuration: animated ? 0.28 : 0, delay: 0,
+                       options: [.curveEaseOut, .allowUserInteraction,
+                                 .beginFromCurrentState]) {
+            self.tabBar.transform = hidden
+                ? CGAffineTransform(translationX: 0, y: 96) : .identity
+            self.tabBar.alpha = hidden ? 0 : 1
+        }
     }
 
     /// Keep the web view (and ChatGPT's bottom composer) fully above
@@ -372,13 +361,11 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     /// by scrolling).
     private func updateWebViewBottom() {
         guard webViewBottom != nil else { return }
-        if keyboardHeight > 0 {
-            webViewBottom.constant = -keyboardHeight
-        } else if tabHidden {
-            webViewBottom.constant = -view.safeAreaInsets.bottom
-        } else {
-            // tab bar height 58 + 6 gap to safe area + 8 gap to web view
-            webViewBottom.constant = -(58 + 6 + 8 + view.safeAreaInsets.bottom)
+        let target: CGFloat = keyboardHeight > 0
+            ? -keyboardHeight
+            : -(58 + 6 + 8 + view.safeAreaInsets.bottom)
+        if abs(webViewBottom.constant - target) > 0.5 {
+            webViewBottom.constant = target
         }
     }
 
@@ -420,128 +407,299 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         if let cls = newClass { object_setClass(content, cls) }
     }
 
+    // MARK: Tab actions — every button does something real.
+    // History/Search present native menus built from the page's own chat
+    // links; Files/Menu are native UIMenus (see attachMenus).
     @objc private func tabTapped(_ sender: TabButton) {
         haptic.impactOccurred()
-        if sender.key == "menu" { showMenu(); return }
-        tabs.forEach { $0.setActive($0 === sender) }
         switch sender.key {
-        case "home":
-            clickInPage(keywords: ["chat", "chats", "home"]) { [weak self] ok in
-                if !ok, let self = self { self.webView.load(URLRequest(url: self.home)) }
-            }
-        case "search":
-            clickInPage(keywords: ["search chats", "search"]) { [weak self] ok in
-                if !ok { self?.focusSearchInput() }
-            }
-        case "new":
-            clickInPage(keywords: ["new chat"]) { [weak self] ok in
-                if !ok, let self = self { self.webView.load(URLRequest(url: self.home)) }
-            }
-        case "library":
-            clickInPage(keywords: ["library"]) { [weak self] ok in
-                if !ok { self?.toast("Library not found on this page") }
-            }
-        default: break
+        case "history": showHistoryMenu()
+        case "new": newChat()
+        case "search": searchChats()
+        default: break   // files/menu open their UIMenu as primary action
         }
     }
 
-    /// Click a visible in-page control whose label matches — adapts to ChatGPT's own UI.
-    private func clickInPage(keywords: [String], completion: @escaping (Bool) -> Void) {
-        let list = keywords.map { "'\($0)'" }.joined(separator: ",")
+    private func evalJS(_ js: String, _ done: @escaping (Any?) -> Void) {
+        webView.evaluateJavaScript(js) { result, _ in done(result) }
+    }
+
+    /// Click a visible in-page control matching a testid or label (EN/SV).
+    private func clickInPage(testIDs: [String] = [], labels: [String],
+                             completion: @escaping (Bool) -> Void) {
+        let ids = testIDs.map { "'\($0)'" }.joined(separator: ",")
+        let labs = labels.map { "'\($0)'" }.joined(separator: ",")
         let js = """
-        (function(){var ks=[\(list)];
-        var els=[].slice.call(document.querySelectorAll('a,button,[role="button"],[role="tab"]'));
+        (function(){var ids=[\(ids)],labs=[\(labs)];
+        for(var i=0;i<ids.length;i++){
+          var e=document.querySelector('[data-testid="'+ids[i]+'"]');
+          if(e){e.click();return true;}
+        }
+        var els=document.querySelectorAll('a,button,[role="button"]');
         for(var i=0;i<els.length;i++){var e=els[i];
-          var t=((e.getAttribute('aria-label')||'')+' '+(e.innerText||e.textContent||'')).trim().toLowerCase();
-          var r=e.getBoundingClientRect();
-          if(r.width<8||r.height<8) continue;
-          for(var j=0;j<ks.length;j++){ if(t===ks[j]||t.indexOf(ks[j])===0){ e.click(); return true; } }
+          var t=((e.getAttribute('aria-label')||'')+' '+(e.innerText||''))
+            .trim().toLowerCase();
+          if(!t) continue;
+          for(var j=0;j<labs.length;j++){
+            if(t===labs[j]||t.indexOf(labs[j])===0){e.click();return true;}
+          }
         } return false;})()
         """
-        webView.evaluateJavaScript(js) { result, _ in
-            completion((result as? Bool) == true)
-        }
+        evalJS(js) { completion(($0 as? Bool) == true) }
     }
 
-    private func focusSearchInput() {
+    private func openSidebar(_ done: @escaping () -> Void) {
         let js = """
-        (function(){var i=document.querySelector('input[type="search"],input[placeholder*="earch" i]');
-        if(i){i.focus();return true;} return false;})()
+        (function(){
+          var e=document.querySelector('[data-testid="open-sidebar-button"]');
+          if(e){e.click();return true;}
+          var els=document.querySelectorAll('button,[role="button"]');
+          for(var i=0;i<els.length;i++){var b=els[i];
+            var t=(b.getAttribute('aria-label')||'').toLowerCase();
+            var r=b.getBoundingClientRect();
+            if(/sidebar|sidofält|open menu|öppna meny/.test(t) &&
+               r.width>8 && r.left<90 && r.top<160){b.click();return true;}
+          } return false;})()
         """
-        webView.evaluateJavaScript(js) { [weak self] result, _ in
-            if (result as? Bool) != true { self?.toast("Search not found on this page") }
+        evalJS(js) { _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { done() }
         }
     }
 
-    // MARK: Native menu / share
-    private func showMenu() {
-        let sheet = UIAlertController(title: "ChatGPT", message: "v1.0.1", preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "New chat", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            self.clickInPage(keywords: ["new chat", "new"]) { ok in
-                if !ok { self.webView.load(URLRequest(url: self.home)) }
-            }
-        })
-        if webView.canGoBack {
-            sheet.addAction(UIAlertAction(title: "Back", style: .default) { [weak self] _ in
-                self?.webView.goBack()
+    private struct ChatLink { let title: String; let url: URL }
+
+    private func scrapeChats(_ done: @escaping ([ChatLink]) -> Void) {
+        let js = """
+        (function(){var seen={},out=[];
+          var as=document.querySelectorAll('a[href*="/c/"]');
+          for(var i=0;i<as.length && out.length<30;i++){
+            var href=as[i].href, t=(as[i].innerText||'').trim()
+              .replace(/\\s+/g,' ');
+            if(!t||seen[href]) continue; seen[href]=1;
+            out.push({t:t.slice(0,80),u:href});
+          } return JSON.stringify(out);})()
+        """
+        evalJS(js) { result in
+            guard let str = result as? String,
+                  let data = str.data(using: .utf8),
+                  let arr = (try? JSONSerialization.jsonObject(with: data))
+                    as? [[String: String]] else { done([]); return }
+            done(arr.compactMap { d in
+                guard let t = d["t"], let u = d["u"], let url = URL(string: u)
+                else { return nil }
+                return ChatLink(title: t, url: url)
             })
         }
-        if webView.canGoForward {
-            sheet.addAction(UIAlertAction(title: "Forward", style: .default) { [weak self] _ in
-                self?.webView.goForward()
+    }
+
+    private func presentChatList(_ chats: [ChatLink], title: String) {
+        let sheet = UIAlertController(title: title, message: nil,
+                                      preferredStyle: .actionSheet)
+        for chat in chats.prefix(15) {
+            sheet.addAction(UIAlertAction(title: chat.title, style: .default) {
+                [weak self] _ in
+                self?.webView.load(URLRequest(url: chat.url))
             })
         }
-        sheet.addAction(UIAlertAction(title: "Reload", style: .default) { [weak self] _ in
-            self?.webView.reload()
-        })
-        sheet.addAction(UIAlertAction(title: "Share page", style: .default) { [weak self] _ in
-            guard let self = self, let url = self.webView.url else { return }
-            let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-            vc.popoverPresentationController?.sourceView = self.view
-            self.present(vc, animated: true)
-        })
-        sheet.addAction(UIAlertAction(title: "Open in Safari", style: .default) { [weak self] _ in
-            if let url = self?.webView.url { UIApplication.shared.open(url) }
-        })
-        sheet.addAction(UIAlertAction(title: "My downloads", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            let fm = FileManager.default
-            let files = ((try? fm.contentsOfDirectory(
-                at: self.downloadsDir(), includingPropertiesForKeys: [.contentModificationDateKey],
-                options: [.skipsHiddenFiles])) ?? [])
-                .sorted {
-                    let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?
-                        .contentModificationDate ?? .distantPast
-                    let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?
-                        .contentModificationDate ?? .distantPast
-                    return a > b
-                }
-            if files.isEmpty { self.toast("No downloads yet"); return }
-            let list = UIAlertController(title: "Downloads", message: nil,
-                                         preferredStyle: .actionSheet)
-            for f in files.prefix(8) {
-                list.addAction(UIAlertAction(title: f.lastPathComponent, style: .default) { [weak self] _ in
-                    self?.presentDownloadedFile(f)
-                })
-            }
-            list.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-            list.popoverPresentationController?.sourceView = self.view
-            self.present(list, animated: true)
-        })
-        sheet.addAction(UIAlertAction(title: "Clear cache (keeps login)", style: .destructive) { [weak self] _ in
-            let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache,
-                                      WKWebsiteDataTypeOfflineWebApplicationCache]
-            WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast) {
-                self?.webView.reload()
-                self?.toast("Cache cleared")
-            }
-        })
         sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         sheet.popoverPresentationController?.sourceView = view
         sheet.popoverPresentationController?.sourceRect = CGRect(
-            x: view.bounds.width - 60, y: view.bounds.height - 80, width: 40, height: 40)
+            x: 60, y: view.bounds.height - 80, width: 40, height: 40)
         present(sheet, animated: true)
+    }
+
+    private func showHistoryMenu() {
+        scrapeChats { [weak self] chats in
+            guard let self = self else { return }
+            if !chats.isEmpty { self.presentChatList(chats, title: "History"); return }
+            // Links may only exist once the drawer is open.
+            self.openSidebar {
+                self.scrapeChats { chats2 in
+                    if chats2.isEmpty {
+                        self.toast("No chats yet — log in first")
+                    } else {
+                        self.presentChatList(chats2, title: "History")
+                    }
+                }
+            }
+        }
+    }
+
+    private func newChat() {
+        clickInPage(testIDs: ["create-new-chat-button"],
+                    labels: ["new chat", "ny chatt"]) { [weak self] ok in
+            guard let self = self else { return }
+            if ok { return }
+            // Root is a fresh chat; if already there, focus the composer.
+            if self.webView.url?.path == "/" || self.webView.url?.path == "" {
+                self.evalJS("""
+                (function(){var t=document.querySelector(
+                  '#prompt-textarea,textarea,[contenteditable="true"]');
+                  if(t){t.focus();return true;} return false;})()
+                """) { _ in }
+            } else {
+                self.webView.load(URLRequest(url: self.home))
+            }
+        }
+    }
+
+    private func searchChats() {
+        let trySearch: (@escaping (Bool) -> Void) -> Void = { [weak self] done in
+            guard let self = self else { done(false); return }
+            self.clickInPage(labels: ["search chats", "sök i chattar",
+                                      "search", "sök"]) { ok in
+                if ok { done(true); return }
+                // ChatGPT's search modal also opens with Ctrl/Cmd+K.
+                self.evalJS("""
+                (function(){['keydown','keyup'].forEach(function(type){
+                  document.dispatchEvent(new KeyboardEvent(type,
+                    {key:'k',code:'KeyK',ctrlKey:true,metaKey:true,
+                     bubbles:true}));
+                }); return true;})()
+                """) { _ in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                        self.evalJS("""
+                        (function(){return !!document.querySelector(
+                          'input[placeholder*="earch" i],' +
+                          'input[placeholder*="ök" i],[role="dialog"] input');})()
+                        """) { done(($0 as? Bool) == true) }
+                    }
+                }
+            }
+        }
+        trySearch { [weak self] ok in
+            guard let self = self, !ok else { return }
+            self.openSidebar {
+                trySearch { ok2 in
+                    if !ok2 { self.nativeChatSearch() }
+                }
+            }
+        }
+    }
+
+    /// Fallback that always works: type a word, pick from matching chats.
+    private func nativeChatSearch() {
+        let alert = UIAlertController(title: "Search chats", message: nil,
+                                      preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "Chat title…" }
+        alert.addAction(UIAlertAction(title: "Search", style: .default) {
+            [weak self] _ in
+            guard let self = self else { return }
+            let q = (alert.textFields?.first?.text ?? "")
+                .trimmingCharacters(in: .whitespaces).lowercased()
+            self.scrapeChats { chats in
+                let hits = q.isEmpty ? chats
+                    : chats.filter { $0.title.lowercased().contains(q) }
+                if hits.isEmpty { self.toast("No matching chats") }
+                else { self.presentChatList(hits, title: "Search") }
+            }
+        })
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    // MARK: Native menus (Files / Menu buttons)
+    private func attachMenus() {
+        for tab in tabs where tab.key == "files" || tab.key == "menu" {
+            tab.showsMenuAsPrimaryAction = true
+            tab.menu = tab.key == "files" ? filesMenu() : mainMenu()
+        }
+    }
+
+    private func filesMenu() -> UIMenu {
+        let deferred = UIDeferredMenuElement { [weak self] completion in
+            guard let self = self else { completion([]); return }
+            let files = self.downloadedFiles()
+            if files.isEmpty {
+                completion([UIAction(title: "No downloads yet",
+                                     image: UIImage(systemName: "tray"),
+                                     attributes: [.disabled]) { _ in }])
+                return
+            }
+            let items: [UIMenuElement] = files.prefix(8).map { f in
+                UIAction(title: f.lastPathComponent,
+                         image: UIImage(systemName: "doc")) { [weak self] _ in
+                    self?.presentDownloadedFile(f)
+                }
+            }
+            completion(items)
+        }
+        return UIMenu(title: "Files", children: [deferred])
+    }
+
+    private func downloadedFiles() -> [URL] {
+        let fm = FileManager.default
+        return ((try? fm.contentsOfDirectory(
+            at: downloadsDir(), includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles])) ?? [])
+            .sorted {
+                let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate ?? .distantPast
+                let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate ?? .distantPast
+                return a > b
+            }
+    }
+
+    private func mainMenu() -> UIMenu {
+        let deferred = UIDeferredMenuElement { [weak self] completion in
+            guard let self = self else { completion([]); return }
+            var items: [UIMenuElement] = [
+                UIAction(title: "New chat",
+                         image: UIImage(systemName: "square.and.pencil")) {
+                    [weak self] _ in self?.newChat()
+                },
+                UIAction(title: "History",
+                         image: UIImage(systemName: "clock.arrow.circlepath")) {
+                    [weak self] _ in self?.showHistoryMenu()
+                },
+                UIAction(title: "Search chats",
+                         image: UIImage(systemName: "magnifyingglass")) {
+                    [weak self] _ in self?.searchChats()
+                },
+                UIAction(title: "Reload",
+                         image: UIImage(systemName: "arrow.clockwise")) {
+                    [weak self] _ in self?.webView.reload()
+                }
+            ]
+            if self.webView.canGoBack {
+                items.append(UIAction(title: "Back",
+                    image: UIImage(systemName: "chevron.left")) {
+                    [weak self] _ in self?.webView.goBack() })
+            }
+            if self.webView.canGoForward {
+                items.append(UIAction(title: "Forward",
+                    image: UIImage(systemName: "chevron.right")) {
+                    [weak self] _ in self?.webView.goForward() })
+            }
+            items.append(UIAction(title: "Share page",
+                image: UIImage(systemName: "square.and.arrow.up")) {
+                [weak self] _ in
+                guard let self = self, let url = self.webView.url else { return }
+                let vc = UIActivityViewController(activityItems: [url],
+                                                  applicationActivities: nil)
+                vc.popoverPresentationController?.sourceView = self.view
+                self.present(vc, animated: true)
+            })
+            items.append(UIAction(title: "Open in Safari",
+                image: UIImage(systemName: "safari")) { [weak self] _ in
+                if let url = self?.webView.url { UIApplication.shared.open(url) }
+            })
+            items.append(UIAction(title: "Clear cache (keeps login)",
+                image: UIImage(systemName: "trash"),
+                attributes: [.destructive]) { [weak self] _ in
+                let types: Set<String> = [WKWebsiteDataTypeDiskCache,
+                    WKWebsiteDataTypeMemoryCache,
+                    WKWebsiteDataTypeOfflineWebApplicationCache]
+                WKWebsiteDataStore.default().removeData(
+                    ofTypes: types, modifiedSince: .distantPast) {
+                    self?.webView.reload()
+                    self?.toast("Cache cleared")
+                }
+            })
+            completion(items)
+        }
+        return UIMenu(title: "ChatGPT v1.0.2", children: [deferred])
     }
 
     private var currentToast: UILabel?
@@ -819,7 +977,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         keyboardHeight = overlap
         if !tabHidden {
             tabHidden = true
-            tabBarBottom.constant = 90
+            tabBar.transform = CGAffineTransform(translationX: 0, y: 96)
+            tabBar.alpha = 0
         }
         updateWebViewBottom()
         animateWithKeyboard(note)
@@ -828,7 +987,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     @objc private func keyboardWillHide(_ note: Notification) {
         keyboardHeight = 0
         tabHidden = false
-        tabBarBottom.constant = -6
+        tabBar.transform = .identity
+        tabBar.alpha = 1
         updateWebViewBottom()
         animateWithKeyboard(note)
     }
@@ -845,12 +1005,22 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        if keyboardHeight > 0 { lastOffsetY = scrollView.contentOffset.y; return }
+        // Cheap: compare against an anchor, act at most once per 28pt of
+        // travel, and only transform the bar (see setTabBarHidden).
         let y = scrollView.contentOffset.y
-        defer { lastOffsetY = y }
-        if y < 40 { setTabBarHidden(false); return }
-        if y - lastOffsetY > 12 { setTabBarHidden(true) }
-        else if lastOffsetY - y > 12 { setTabBarHidden(false) }
+        if keyboardHeight > 0 { scrollAnchorY = y; return }
+        if y < 40 {
+            if tabHidden { setTabBarHidden(false) }
+            scrollAnchorY = y
+            return
+        }
+        if !tabHidden && y - scrollAnchorY > 28 {
+            setTabBarHidden(true); scrollAnchorY = y
+        } else if tabHidden && scrollAnchorY - y > 28 {
+            setTabBarHidden(false); scrollAnchorY = y
+        } else if (!tabHidden && y < scrollAnchorY) || (tabHidden && y > scrollAnchorY) {
+            scrollAnchorY = y
+        }
     }
 
     @objc private func pullRefresh(_ sender: UIRefreshControl) {
