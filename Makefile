@@ -1,8 +1,8 @@
 .PHONY: clean package
 clean:
-	rm -rf packages muse-web-ios/Payload muse-web-ios/Muse-v130.ipa
+	rm -rf packages chatgpt-web-ios/Payload chatgpt-web-ios/ChatGPT-v100.ipa
 package:
-	bash muse-web-ios/build.sh
+	bash chatgpt-web-ios/build.sh
 	mkdir -p packages
-	cp muse-web-ios/Muse-v130.ipa packages/Muse-v130.ipa.deb
+	cp chatgpt-web-ios/ChatGPT-v100.ipa packages/ChatGPT-v100.ipa.deb
 	ls -lh packages/
