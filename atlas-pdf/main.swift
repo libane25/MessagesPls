@@ -171,7 +171,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         outlineView = PDFOutlineView()
         outlineView.pdfView = pdfView
         outlineView.isHidden = true
-        for v in [thumbnailView!, outlineView!] {
+        for v in [thumbnailView, outlineView] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
         }
         sidebar = NSView()
@@ -254,7 +254,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
         let content = NSView()
         content.addSubview(row1); content.addSubview(row2); content.addSubview(split); content.addSubview(statusLabel)
-        for v in [row1, row2, statusLabel] { v.translatesAutoresizingMaskIntoConstraints = false }
+        for v in [row1, row2, statusLabel] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false }
         NSLayoutConstraint.activate([
             row1.topAnchor.constraint(equalTo: content.topAnchor, constant: 6),
             row1.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
@@ -283,7 +283,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     func menuItem(_ title: String, _ action: Selector?, key: String = "", mod: NSEvent.ModifierFlags = [.command]) -> NSMenuItem {
         let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
-        i.keyEquivalentModifierMask = mod; i.target = action == nil ? nil : self
+        i.keyEquivalentModifierMask = mod
+        if action != nil { i.target = self }
         return i
     }
     func buildMenus() {

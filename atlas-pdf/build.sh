@@ -15,10 +15,16 @@ if [ -d icons/AppIcon.iconset ]; then
   iconutil -c icns icons/AppIcon.iconset -o "Atlas PDF.app/Contents/Resources/AppIcon.icns" || true
 fi
 SDK=$(xcrun --sdk macosx --show-sdk-path)
-xcrun --sdk macosx swiftc -O -whole-module-optimization \
+echo "::notice::Compiling Atlas PDF (x86_64, macOS 10.15)"
+if ! xcrun --sdk macosx swiftc -O -whole-module-optimization \
   -target x86_64-apple-macosx10.15 -sdk "$SDK" \
   -framework AppKit -framework PDFKit -framework Vision -framework Quartz \
-  main.swift -o "Atlas PDF.app/Contents/MacOS/AtlasPDF"
+  main.swift -o "Atlas PDF.app/Contents/MacOS/AtlasPDF" > compile.log 2>&1; then
+  cat compile.log
+  grep -E 'error:' compile.log | head -12 | while IFS= read -r line; do echo "::error::$line"; done
+  exit 1
+fi
+cat compile.log
 chmod +x "Atlas PDF.app/Contents/MacOS/AtlasPDF"
 codesign --force --sign - --timestamp=none "Atlas PDF.app"
 codesign --verify --verbose=2 "Atlas PDF.app" || true
