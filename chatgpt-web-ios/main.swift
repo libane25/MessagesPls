@@ -253,7 +253,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         // typed text was invisible.
         webViewBottom = webView.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -100)
         NSLayoutConstraint.activate([
-            webView.topAnchor.constraint(equalTo: view.topAnchor),
+            webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), // below status bar: no header/gift under time+battery
             webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             webViewBottom
