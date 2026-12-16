@@ -148,8 +148,35 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         ::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}
         html{scrollbar-width:none!important;overscroll-behavior-y:none}
         body{-webkit-text-size-adjust:100%}
+        /* v1.0.1: grey tab peeking under the composer centre was ChatGPT's
+           own composer background/shadow layer showing below the pill in
+           the shortened web view. Kill that layer and composer shadows. */
+        #composer-background{display:none!important}
+        form[data-type="unified-composer"],form[data-type="unified-composer"] *,
+        #thread-bottom-container,#thread-bottom-container *,
+        [data-testid="composer"],[data-testid="composer"] *{
+          box-shadow:none!important;filter:none!important}
         """
-        let js = "var s=document.createElement('style');s.textContent=`\(css)`;document.documentElement.appendChild(s);"
+        let js = """
+        var s=document.createElement('style');s.textContent=`\(css)`;document.documentElement.appendChild(s);
+        /* Belt and braces: hide any empty, text-less element straddling the
+           composer's bottom edge at its centre (the peeking tab), whatever
+           ChatGPT renames it to. Real controls/disclaimers carry text. */
+        setInterval(function(){
+          var form=document.querySelector('form[data-type="unified-composer"]')||document.querySelector('form');
+          if(!form) return;
+          var r=form.getBoundingClientRect();
+          if(r.width<200||r.bottom<0||r.bottom>innerHeight) return;
+          var el=document.elementFromPoint(r.left+r.width/2, r.bottom+5);
+          if(!el||el===form||form.contains(el)) return;
+          var er=el.getBoundingClientRect();
+          var txt=(el.innerText||'').trim();
+          if(!txt && er.width>40 && er.width<r.width*0.85 && er.height<140 &&
+             er.top<r.bottom && er.bottom>r.bottom){
+            el.style.setProperty('display','none','important');
+          }
+        },800);
+        """
         config.userContentController.addUserScript(
             WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
 
@@ -448,7 +475,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     // MARK: Native menu / share
     private func showMenu() {
-        let sheet = UIAlertController(title: "ChatGPT", message: "v1.0.0", preferredStyle: .actionSheet)
+        let sheet = UIAlertController(title: "ChatGPT", message: "v1.0.1", preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: "New chat", style: .default) { [weak self] _ in
             guard let self = self else { return }
             self.clickInPage(keywords: ["new chat", "new"]) { ok in
