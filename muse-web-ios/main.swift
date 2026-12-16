@@ -810,7 +810,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey]
             as? NSNumber)?.doubleValue ?? 0.25
         let curveRaw = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey]
-            as? NSNumber)?.uintValue ?? UIView.AnimationCurve.easeInOut.rawValue
+            as? NSNumber)?.uintValue ?? UInt(UIView.AnimationCurve.easeInOut.rawValue)
         UIView.animate(withDuration: duration, delay: 0,
                        options: UIView.AnimationOptions(rawValue: curveRaw << 16)) {
             self.view.layoutIfNeeded()
