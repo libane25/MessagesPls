@@ -1,20 +1,8 @@
-TARGET := iphone:clang:16.5:14.0
-ARCHS := arm64 arm64e
-THEOS_PACKAGE_SCHEME := rootless
-DEBUG = 0
-FINALPACKAGE = 1
-
-include $(THEOS)/makefiles/common.mk
-
-TWEAK_NAME := MessagesLT
-MessagesLT_FILES := MessagesLT.xm
-MessagesLT_FRAMEWORKS := UIKit
-MessagesLT_CFLAGS := -fobjc-arc -fblocks -Wall -Wno-deprecated-declarations
-
-include $(THEOS_MAKE_PATH)/tweak.mk
-
-SUBPROJECTS += messagesltprefs
-include $(THEOS_MAKE_PATH)/aggregate.mk
-
-after-install::
-	install.exec "killall -9 MobileSMS || true"
+.PHONY: clean package
+clean:
+	rm -rf packages muse-web-ios/Payload muse-web-ios/Muse-v130.ipa
+package:
+	bash muse-web-ios/build.sh
+	mkdir -p packages
+	cp muse-web-ios/Muse-v130.ipa packages/Muse-v130.ipa.deb
+	ls -lh packages/
