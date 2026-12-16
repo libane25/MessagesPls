@@ -322,10 +322,9 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         // Only working actions: History (native menu of your chats),
         // New, Search chats, Files (downloads menu), Menu (native menu).
         let defs: [(String, String, String)] = [
-            ("history", "History", "clock.arrow.circlepath"),
+            ("library", "Library", "square.grid.2x2.fill"),
             ("new", "New", "square.and.pencil"),
             ("search", "Search", "magnifyingglass"),
-            ("files", "Files", "folder.fill"),
             ("menu", "Menu", "ellipsis.circle.fill")
         ]
         let stack = UIStackView()
@@ -426,10 +425,9 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     @objc private func tabTapped(_ sender: TabButton) {
         haptic.impactOccurred()
         switch sender.key {
-        case "history": showHistoryMenu()
         case "new": newChat()
         case "search": searchChats()
-        default: break   // files/menu open their UIMenu as primary action
+        default: break   // library/menu open their UIMenu as primary action
         }
     }
 
@@ -461,21 +459,55 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         evalJS(js) { completion(($0 as? Bool) == true) }
     }
 
-    private func openSidebar(_ done: @escaping () -> Void) {
-        let js = """
+    /// Open ChatGPT's own sidebar/history drawer reliably: testid, then
+    /// aria-label (EN/SV), then the top-left hamburger by position.
+    /// Verifies the drawer actually appeared; retries once.
+    private func openSidebar(_ done: @escaping (Bool) -> Void) {
+        let clickJS = """
         (function(){
           var e=document.querySelector('[data-testid="open-sidebar-button"]');
           if(e){e.click();return true;}
           var els=document.querySelectorAll('button,[role="button"]');
+          var corner=null;
           for(var i=0;i<els.length;i++){var b=els[i];
             var t=(b.getAttribute('aria-label')||'').toLowerCase();
             var r=b.getBoundingClientRect();
-            if(/sidebar|sidofält|open menu|öppna meny/.test(t) &&
-               r.width>8 && r.left<90 && r.top<160){b.click();return true;}
-          } return false;})()
+            if(r.width<8||r.height<8) continue;
+            if(/sidebar|sidofält|open menu|öppna meny|history|historik/.test(t)
+               && r.left<110 && r.top<180){b.click();return true;}
+            if(!corner && r.left<70 && r.top<90 && r.width<64 && r.height<64)
+              corner=b;
+          }
+          if(corner){corner.click();return true;}
+          return false;})()
         """
-        evalJS(js) { _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { done() }
+        let checkJS = """
+        (function(){
+          if(document.querySelector('[data-testid="close-sidebar-button"]'))
+            return true;
+          var as=document.querySelectorAll('a[href*="/c/"]');
+          for(var i=0;i<as.length;i++){var r=as[i].getBoundingClientRect();
+            if(r.width>60 && r.height>10 && r.left>-10 && r.top>0 &&
+               r.top<innerHeight) return true;}
+          var nav=document.querySelector('nav');
+          if(nav){var r=nav.getBoundingClientRect();
+            if(r.width>140 && r.left>-10 && r.top<innerHeight) return true;}
+          return false;})()
+        """
+        evalJS(clickJS) { [weak self] clicked in
+            guard let self = self else { done(false); return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                self.evalJS(checkJS) { open in
+                    if (open as? Bool) == true { done(true); return }
+                    if (clicked as? Bool) != true { done(false); return }
+                    // One retry — drawer animation/state can eat first tap.
+                    self.evalJS(clickJS) { _ in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                            self.evalJS(checkJS) { done(($0 as? Bool) == true) }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -522,18 +554,12 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     }
 
     private func showHistoryMenu() {
-        scrapeChats { [weak self] chats in
-            guard let self = self else { return }
-            if !chats.isEmpty { self.presentChatList(chats, title: "History"); return }
-            // Links may only exist once the drawer is open.
-            self.openSidebar {
-                self.scrapeChats { chats2 in
-                    if chats2.isEmpty {
-                        self.toast("No chats yet — log in first")
-                    } else {
-                        self.presentChatList(chats2, title: "History")
-                    }
-                }
+        openSidebar { [weak self] open in
+            guard let self = self, !open else { return }
+            // Drawer didn't open — native list of chats as fallback.
+            self.scrapeChats { chats in
+                if chats.isEmpty { self.toast("Log in to see history") }
+                else { self.presentChatList(chats, title: "History") }
             }
         }
     }
@@ -582,7 +608,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         }
         trySearch { [weak self] ok in
             guard let self = self, !ok else { return }
-            self.openSidebar {
+            self.openSidebar { _ in
                 trySearch { ok2 in
                     if !ok2 { self.nativeChatSearch() }
                 }
@@ -613,13 +639,22 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     // MARK: Native menus (Files / Menu buttons)
     private func attachMenus() {
-        for tab in tabs where tab.key == "files" || tab.key == "menu" {
+        for tab in tabs where tab.key == "library" || tab.key == "menu" {
             tab.showsMenuAsPrimaryAction = true
-            tab.menu = tab.key == "files" ? filesMenu() : mainMenu()
+            tab.menu = tab.key == "library" ? libraryMenu() : mainMenu()
         }
     }
 
-    private func filesMenu() -> UIMenu {
+    private func libraryMenu() -> UIMenu {
+        let history = UIAction(title: "Chat history",
+            image: UIImage(systemName: "clock.arrow.circlepath")) {
+            [weak self] _ in self?.showHistoryMenu()
+        }
+        return UIMenu(title: "Library",
+                      children: [history, downloadsSubmenu()])
+    }
+
+    private func downloadsSubmenu() -> UIMenu {
         let deferred = UIDeferredMenuElement { [weak self] completion in
             guard let self = self else { completion([]); return }
             let files = self.downloadedFiles()
@@ -637,7 +672,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             }
             completion(items)
         }
-        return UIMenu(title: "Files", children: [deferred])
+        return UIMenu(title: "Downloads", image: UIImage(systemName: "arrow.down.circle"), children: [deferred])
     }
 
     private func downloadedFiles() -> [URL] {
