@@ -6,3 +6,5 @@ package:
 	mkdir -p packages
 	cp chatgpt-web-ios/ChatGPT-v100.ipa packages/ChatGPT-v100.ipa.deb
 	ls -lh packages/
+
+# retry ChatGPT v1.0.0 build
