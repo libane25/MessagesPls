@@ -19,7 +19,7 @@ xcrun --sdk iphoneos swiftc -O -whole-module-optimization \
   main.swift -o Payload/Muse.app/Muse
 chmod +x Payload/Muse.app/Muse
 printf 'APPL????' > Payload/Muse.app/PkgInfo
-codesign --force --sign - --timestamp=none Payload/Muse.app
+codesign --force --sign - --timestamp=none --entitlements Entitlements.plist Payload/Muse.app
 zip -qry Muse-v131.ipa Payload
 ls -lh Muse-v131.ipa
 file Payload/Muse.app/Muse

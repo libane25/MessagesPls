@@ -1,4 +1,6 @@
 import UIKit
+import AVFoundation
+import UserNotifications
 import WebKit
 import ObjectiveC
 
@@ -108,7 +110,9 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     private let haptic = UIImpactFeedbackGenerator(style: .light)
     private var hasLoadedOnce = false
     private lazy var downloadSession: URLSession = {
-        let cfg = URLSessionConfiguration.default
+        let cfg = URLSessionConfiguration.background(withIdentifier: "com.libane25.chatgptweb.downloads")
+        cfg.isDiscretionary = false
+        cfg.sessionSendsLaunchEvents = true
         cfg.httpCookieAcceptPolicy = .always
         cfg.timeoutIntervalForRequest = 120
         return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
@@ -204,6 +208,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
               step();
             }).catch(function(){ post({kind:'blob-error', id:'', name:name||''}); });
           };
+          document.addEventListener('play', function(){ post({kind:'media-play'}); }, true);
+          document.addEventListener('pause', function(){ post({kind:'media-pause'}); }, true);
           document.addEventListener('click', function(e){
             var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
             if (!a) return;
@@ -817,6 +823,16 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     }
 
     private func presentDownloadedFile(_ url: URL) {
+        if UIApplication.shared.applicationState != .active {
+            let content = UNMutableNotificationContent()
+            content.title = "Download complete"
+            content.body = url.lastPathComponent
+            content.sound = .default
+            UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: UUID().uuidString,
+                                      content: content, trigger: nil))
+            return
+        }
         toast("Downloaded \(url.lastPathComponent)")
         haptic.impactOccurred()
         let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
@@ -828,7 +844,13 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     }
 
     /// Download with the web view's cookies so signed-in file links work.
+    private func requestNotificationPermission() {
+        UNUserNotificationCenter.current()
+            .requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
     private func startDownload(url: URL, suggestedName: String) {
+        requestNotificationPermission()
         let name = suggestedName.isEmpty
             ? (url.lastPathComponent.isEmpty ? "download" : url.lastPathComponent)
             : suggestedName
@@ -918,6 +940,13 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         guard let body = message.body as? [String: Any],
               let kind = body["kind"] as? String else { return }
         switch kind {
+        case "media-play":
+            // Background audio only while media actually plays (no drain).
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+            try? AVAudioSession.sharedInstance().setActive(true)
+        case "media-pause":
+            try? AVAudioSession.sharedInstance()
+                .setActive(false, options: .notifyOthersOnDeactivation)
         case "url":
             if let s = body["url"] as? String, let url = URL(string: s) {
                 startDownload(url: url, suggestedName: body["name"] as? String ?? "")

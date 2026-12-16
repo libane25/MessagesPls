@@ -19,7 +19,7 @@ xcrun --sdk iphoneos swiftc -O -whole-module-optimization \
   main.swift -o Payload/ChatGPT.app/ChatGPT
 chmod +x Payload/ChatGPT.app/ChatGPT
 printf 'APPL????' > Payload/ChatGPT.app/PkgInfo
-codesign --force --sign - --timestamp=none Payload/ChatGPT.app
+codesign --force --sign - --timestamp=none --entitlements Entitlements.plist Payload/ChatGPT.app
 zip -qry ChatGPT-v102.ipa Payload
 ls -lh ChatGPT-v102.ipa
 file Payload/ChatGPT.app/ChatGPT

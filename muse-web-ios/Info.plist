@@ -34,6 +34,8 @@
 	<key>NSCameraUsageDescription</key><string>Muse uses the camera when you attach a photo.</string>
 	<key>NSPhotoLibraryUsageDescription</key><string>Muse uses your photos when you attach an image.</string>
 	<key>NSMicrophoneUsageDescription</key><string>Muse uses the microphone for voice input.</string>
+	<key>UIBackgroundModes</key>
+	<array><string>audio</string><string>fetch</string></array>
 	<key>UIFileSharingEnabled</key><true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key><true/>
 </dict>
