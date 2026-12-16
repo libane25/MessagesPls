@@ -154,6 +154,19 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         #composer-background{display:none!important}
         form[data-type="unified-composer"],#thread-bottom-container,
         [data-testid="composer"]{box-shadow:none!important;filter:none!important}
+        /* Gift/referral button floats top-right over the battery — hide it.
+           CSS only (no polling/observer) so it costs no frames. */
+        button[aria-label*="gift" i],a[aria-label*="gift" i],
+        [role="button"][aria-label*="gift" i],
+        button[aria-label*="referral" i],a[aria-label*="referral" i],
+        button[aria-label*="invite" i],a[aria-label*="invite" i],
+        button[title*="gift" i],a[title*="gift" i],
+        button[aria-label*="gåva" i],button[aria-label*="bjud in" i],
+        button[aria-label*="värva" i],
+        [data-testid*="gift" i],[data-testid*="referral" i],
+        a[href*="referral" i],
+        button:has(svg[class*="gift" i]),a:has(svg[class*="gift" i]),
+        [role="button"]:has(svg[class*="gift" i]){display:none!important}
         """
         let js = """
         var s=document.createElement('style');s.textContent=`\(css)`;document.documentElement.appendChild(s);
