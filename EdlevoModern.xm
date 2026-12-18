@@ -4,86 +4,83 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
-// EdlevoModern 2.0 — bold modern redesign for Edlevo (TrollStore IPA injection).
-// Manual ObjC swizzling only: NO CydiaSubstrate/ElleKit dependency, so the
-// dylib loads standalone inside the app bundle. UI only — no auth, backend,
-// network, or credential changes.
+// EdlevoModern 3.0 — design language taken from the EdlevoNative SwiftUI
+// prototype (design only, none of its logic): light, clean, native iOS.
+// systemGroupedBackground page, white continuous-corner cards, accent-blue
+// tint, large-title hierarchy, material nav/tab bars, hierarchical text.
+// Manual ObjC swizzling only: NO CydiaSubstrate/ElleKit dependency, loads
+// standalone inside the app bundle. UI only — no auth/backend/network changes.
 
-static UIColor *EMAccent(void)  { return [UIColor colorWithRed:0.10 green:0.38 blue:0.98 alpha:1.0]; }
-static UIColor *EMViolet(void)  { return [UIColor colorWithRed:0.45 green:0.25 blue:0.95 alpha:1.0]; }
+static UIColor *EMAccent(void) { return [UIColor colorWithRed:0.0 green:0.48 blue:1.0 alpha:1.0]; }
 static BOOL EMDark(UIView *v) {
     return v.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
 }
+static UIColor *EMPageBG(UIView *v) {
+    if (@available(iOS 13.0, *)) return [UIColor systemGroupedBackgroundColor];
+    return EMDark(v) ? [UIColor blackColor]
+                     : [UIColor colorWithRed:0.949 green:0.949 blue:0.969 alpha:1.0];
+}
 static UIColor *EMCard(UIView *v) {
-    return EMDark(v) ? [UIColor colorWithRed:0.13 green:0.14 blue:0.20 alpha:1.0]
+    if (@available(iOS 13.0, *)) return [UIColor secondarySystemGroupedBackgroundColor];
+    return EMDark(v) ? [UIColor colorWithRed:0.11 green:0.11 blue:0.12 alpha:1.0]
                      : [UIColor whiteColor];
 }
-static UIColor *EMPageBG(UIView *v) {
-    return EMDark(v) ? [UIColor colorWithRed:0.05 green:0.06 blue:0.11 alpha:1.0]
-                     : [UIColor colorWithRed:0.93 green:0.95 blue:1.00 alpha:1.0];
+static UIColor *EMFieldBG(UIView *v) {
+    if (@available(iOS 13.0, *)) return [UIColor tertiarySystemFillColor];
+    return EMDark(v) ? [UIColor colorWithRed:0.16 green:0.16 blue:0.18 alpha:1.0]
+                     : [UIColor colorWithRed:0.93 green:0.93 blue:0.95 alpha:1.0];
 }
-
-static const void *EMGradientKey = &EMGradientKey;
-static const void *EMDoneKey = &EMDoneKey;
-
-static void EMAddGradient(UIView *v, BOOL header) {
-    CAGradientLayer *g = objc_getAssociatedObject(v, EMGradientKey);
-    if (!g) {
-        g = [CAGradientLayer layer];
-        g.startPoint = CGPointMake(0, 0);
-        g.endPoint = CGPointMake(1, 1);
-        objc_setAssociatedObject(v, EMGradientKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [v.layer insertSublayer:g atIndex:0];
-    }
-    if (header) {
-        g.colors = @[(id)[UIColor colorWithRed:0.08 green:0.30 blue:0.92 alpha:1].CGColor,
-                     (id)EMViolet().CGColor];
-    } else {
-        g.colors = @[(id)EMAccent().CGColor, (id)EMViolet().CGColor];
-    }
-    g.frame = v.bounds;
-    g.cornerRadius = v.layer.cornerRadius;
-    if (@available(iOS 13.0, *)) g.cornerCurve = kCACornerCurveContinuous;
-    g.masksToBounds = YES;
+static UIColor *EMHairline(UIView *v) {
+    if (@available(iOS 13.0, *)) return [UIColor separatorColor];
+    return [UIColor colorWithWhite:EMDark(v) ? 1.0 : 0.0 alpha:0.12];
+}
+static UIColor *EMLabel(void) {
+    if (@available(iOS 13.0, *)) return [UIColor labelColor];
+    return [UIColor blackColor];
+}
+static UIColor *EMSecondary(void) {
+    if (@available(iOS 13.0, *)) return [UIColor secondaryLabelColor];
+    return [UIColor grayColor];
 }
 
 static void EMRound(UIView *v, CGFloat r) {
     v.layer.cornerRadius = r;
     if (@available(iOS 13.0, *)) v.layer.cornerCurve = kCACornerCurveContinuous;
 }
-static void EMShadow(UIView *v) {
-    v.layer.shadowColor = [UIColor colorWithRed:0.10 green:0.25 blue:0.70 alpha:1].CGColor;
-    v.layer.shadowOpacity = EMDark(v) ? 0.35 : 0.18;
-    v.layer.shadowRadius = 14;
-    v.layer.shadowOffset = CGSizeMake(0, 6);
-    v.layer.masksToBounds = NO;
+static void EMSoftShadow(UIView *v) {
+    v.layer.shadowColor = [UIColor blackColor].CGColor;
+    v.layer.shadowOpacity = EMDark(v) ? 0.30f : 0.06f;
+    v.layer.shadowRadius = 12;
+    v.layer.shadowOffset = CGSizeMake(0, 4);
 }
 
-// ---------- Web content: bold visual-only CSS ----------
+// ---------- Web content: clean grouped/card CSS, visual only ----------
 static NSString *EMJS(void) {
     return @"(function(){"
     "var old=document.getElementById('edlevo-modern'); if(old) old.remove();"
     "var s=document.createElement('style'); s.id='edlevo-modern';"
     "s.textContent=["
     "'*{-webkit-tap-highlight-color:transparent}',"
-    "'body{font-family:-apple-system,system-ui,sans-serif!important;-webkit-font-smoothing:antialiased;background:linear-gradient(180deg,#e8efff 0,#f4f7ff 220px,#f7f9ff 100%)!important;color:#101828!important}',"
-    "'@media (prefers-color-scheme:dark){body{background:linear-gradient(180deg,#131a3a 0,#0b0f22 240px,#0b0f22 100%)!important;color:#f2f5ff!important}}',"
-    "'header,nav,.header,.navbar,.topbar,[class*=header],[class*=Header]{background:linear-gradient(120deg,#1450e6,#733ff2)!important;color:#fff!important;border:none!important;box-shadow:0 10px 30px rgba(30,70,220,.35)!important}',"
-    "'header *,nav *,.header *,.navbar *{color:#fff!important}',"
-    "'h1,h2,h3{font-weight:800!important;letter-spacing:-.02em!important}',"
-    "'a{color:#1450e6!important;font-weight:600!important}',"
-    "'button,.btn,[class*=button],[class*=Button],input[type=submit]{background:linear-gradient(120deg,#1a62f2,#733ff2)!important;color:#fff!important;border:none!important;border-radius:16px!important;padding:13px 20px!important;font-weight:700!important;font-size:16px!important;box-shadow:0 8px 22px rgba(40,80,230,.35)!important}',"
-    "'input,select,textarea{background:#fff!important;border:1.5px solid rgba(30,80,220,.25)!important;border-radius:16px!important;padding:13px 16px!important;font-size:16px!important;box-shadow:0 4px 16px rgba(20,50,140,.08)!important;color:#101828!important}',"
-    "'@media (prefers-color-scheme:dark){input,select,textarea{background:#1b2138!important;color:#f2f5ff!important;border-color:rgba(140,170,255,.35)!important}}',"
-    "'[class*=card],[class*=Card],[class*=panel],[class*=Panel],[class*=tile],[class*=Tile],li{background:#fff!important;border:none!important;border-radius:20px!important;box-shadow:0 10px 28px rgba(20,50,140,.12)!important;margin-bottom:12px!important}',"
-    "'@media (prefers-color-scheme:dark){[class*=card],[class*=Card],[class*=panel],[class*=Panel],[class*=tile],[class*=Tile],li{background:#171d33!important;box-shadow:0 10px 28px rgba(0,0,0,.45)!important}}',"
-    "'img{border-radius:16px!important}',"
+    "'body{font-family:-apple-system,system-ui,sans-serif!important;-webkit-font-smoothing:antialiased;background:#f2f2f7!important;color:#000!important}',"
+    "'@media (prefers-color-scheme:dark){body{background:#000!important;color:#fff!important}}',"
+    "'header,nav,.header,.navbar,.topbar,[class*=header],[class*=Header]{background:rgba(249,249,249,.92)!important;-webkit-backdrop-filter:blur(20px)!important;backdrop-filter:blur(20px)!important;color:#000!important;border:none!important;border-bottom:.5px solid rgba(60,60,67,.18)!important;box-shadow:none!important}',"
+    "'@media (prefers-color-scheme:dark){header,nav,.header,.navbar,.topbar,[class*=header],[class*=Header]{background:rgba(22,22,24,.92)!important;color:#fff!important;border-bottom-color:rgba(84,84,88,.4)!important}}',"
+    "'h1{font-size:32px!important;font-weight:700!important;letter-spacing:-.02em!important}',"
+    "'h2{font-size:22px!important;font-weight:700!important;letter-spacing:-.01em!important}',"
+    "'h3{font-size:17px!important;font-weight:600!important}',"
+    "'a{color:#007aff!important;font-weight:500!important;text-decoration:none!important}',"
+    "'button,.btn,[class*=button],[class*=Button],input[type=submit]{background:#007aff!important;color:#fff!important;border:none!important;border-radius:14px!important;padding:13px 20px!important;font-weight:600!important;font-size:16px!important;box-shadow:none!important}',"
+    "'input,select,textarea{background:rgba(118,118,128,.12)!important;border:none!important;border-radius:12px!important;padding:12px 14px!important;font-size:16px!important;color:#000!important;box-shadow:none!important}',"
+    "'@media (prefers-color-scheme:dark){input,select,textarea{background:rgba(118,118,128,.24)!important;color:#fff!important}}',"
+    "'[class*=card],[class*=Card],[class*=panel],[class*=Panel],[class*=tile],[class*=Tile],li{background:#fff!important;border:none!important;border-radius:20px!important;box-shadow:0 4px 16px rgba(0,0,0,.06)!important;margin-bottom:12px!important}',"
+    "'@media (prefers-color-scheme:dark){[class*=card],[class*=Card],[class*=panel],[class*=Panel],[class*=tile],[class*=Tile],li{background:#1c1c1e!important;box-shadow:none!important}}',"
+    "'img{border-radius:12px!important}',"
     "'::-webkit-scrollbar{display:none!important}'"
     "].join('');"
     "document.head.appendChild(s);"
     "if(!document.getElementById('edlevo-modern-pill')){"
     "var p=document.createElement('div');p.id='edlevo-modern-pill';p.textContent='Edlevo Modern';"
-    "p.style.cssText='position:fixed;right:14px;bottom:18px;z-index:99999;background:linear-gradient(120deg,#1a62f2,#733ff2);color:#fff;font:700 12px -apple-system,sans-serif;padding:7px 13px;border-radius:999px;box-shadow:0 8px 22px rgba(40,80,230,.45);pointer-events:none';"
+    "p.style.cssText='position:fixed;right:14px;bottom:18px;z-index:99999;background:#007aff;color:#fff;font:600 12px -apple-system,sans-serif;padding:7px 13px;border-radius:999px;box-shadow:0 4px 16px rgba(0,0,0,.18);pointer-events:none';"
     "document.body.appendChild(p);}"
     "})();";
 }
@@ -104,35 +101,53 @@ static void EMStyleButton(UIButton *b) {
     if (b.bounds.size.width < 60 || b.bounds.size.height < 30) return;
     NSString *title = [b titleForState:UIControlStateNormal];
     if (!title.length && !b.currentImage) return;
-    EMRound(b, 18);
-    EMAddGradient(b, NO);
-    EMShadow(b);
+    EMRound(b, 14);
+    b.backgroundColor = EMAccent();
+    b.layer.shadowOpacity = 0;
+    b.layer.masksToBounds = YES;
     [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    if (b.titleLabel) b.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightBold];
+    if (b.titleLabel) b.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
     b.tintColor = [UIColor whiteColor];
 }
 static void EMStyleField(UIView *f) {
-    EMRound(f, 16);
-    f.backgroundColor = EMCard(f);
-    f.layer.borderWidth = 1.5;
-    f.layer.borderColor = [EMAccent() colorWithAlphaComponent:0.35].CGColor;
+    EMRound(f, 12);
+    f.backgroundColor = EMFieldBG(f);
+    f.layer.borderWidth = 0;
     f.layer.masksToBounds = YES;
     if ([f isKindOfClass:[UITextField class]]) {
         UITextField *tf = (UITextField *)f;
-        tf.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
-        tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 14, 1)];
+        tf.font = [UIFont systemFontOfSize:16 weight:UIFontWeightRegular];
+        tf.textColor = EMLabel();
+        tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 1)];
         tf.leftViewMode = UITextFieldViewModeAlways;
+    }
+    if ([f isKindOfClass:[UISearchBar class]]) {
+        UISearchBar *sb = (UISearchBar *)f;
+        sb.backgroundImage = [[UIImage alloc] init];
+        sb.tintColor = EMAccent();
     }
 }
 static void EMStyleCell(UITableViewCell *c) {
     c.backgroundColor = [UIColor clearColor];
     c.contentView.backgroundColor = EMCard(c);
-    EMRound(c.contentView, 18);
+    EMRound(c.contentView, 20);
     c.contentView.layer.masksToBounds = YES;
-    c.contentView.layer.borderWidth = 1;
-    c.contentView.layer.borderColor = [EMAccent() colorWithAlphaComponent:0.14].CGColor;
-    if (c.textLabel) c.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
-    if (c.detailTextLabel) c.detailTextLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
+    c.contentView.layer.borderWidth = 0.5;
+    c.contentView.layer.borderColor = EMHairline(c).CGColor;
+    if (c.textLabel) {
+        c.textLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        c.textLabel.textColor = EMLabel();
+    }
+    if (c.detailTextLabel) {
+        c.detailTextLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
+        c.detailTextLabel.textColor = EMSecondary();
+    }
+    if (c.imageView && c.imageView.image) {
+        EMRound(c.imageView, 12);
+        c.imageView.layer.masksToBounds = YES;
+        c.imageView.backgroundColor = [EMAccent() colorWithAlphaComponent:0.12];
+        c.imageView.tintColor = EMAccent();
+    }
     c.selectionStyle = UITableViewCellSelectionStyleNone;
 }
 
@@ -142,17 +157,30 @@ static void EMStyleView(UIView *v) {
     if ([v isKindOfClass:[UIButton class]]) EMStyleButton((UIButton *)v);
     else if ([v isKindOfClass:[UITextField class]] || [v isKindOfClass:[UISearchBar class]]) EMStyleField(v);
     else if ([v isKindOfClass:[UITableViewCell class]]) EMStyleCell((UITableViewCell *)v);
-    else if ([v isKindOfClass:[UITableView class]]) {
+    else if ([v isKindOfClass:[UICollectionViewCell class]]) {
+        UICollectionViewCell *c = (UICollectionViewCell *)v;
+        c.contentView.backgroundColor = EMCard(c);
+        EMRound(c.contentView, 20);
+        c.contentView.layer.masksToBounds = YES;
+        c.contentView.layer.borderWidth = 0.5;
+        c.contentView.layer.borderColor = EMHairline(c).CGColor;
+        EMSoftShadow(c);
+    } else if ([v isKindOfClass:[UITableView class]]) {
         UITableView *t = (UITableView *)v;
         t.backgroundColor = EMPageBG(v);
         t.separatorStyle = UITableViewCellSeparatorStyleNone;
         t.showsVerticalScrollIndicator = NO;
+    } else if ([v isKindOfClass:[UICollectionView class]]) {
+        ((UICollectionView *)v).backgroundColor = EMPageBG(v);
+        ((UICollectionView *)v).showsVerticalScrollIndicator = NO;
     } else if ([v isKindOfClass:[UILabel class]]) {
         UILabel *l = (UILabel *)v;
-        if (l.font.pointSize >= 19)
-            l.font = [UIFont systemFontOfSize:l.font.pointSize + 2 weight:UIFontWeightHeavy];
+        CGFloat s = l.font.pointSize;
+        if (s >= 28) l.font = [UIFont systemFontOfSize:32 weight:UIFontWeightBold];
+        else if (s >= 20) l.font = [UIFont systemFontOfSize:22 weight:UIFontWeightBold];
+        else if (s >= 17) l.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     } else if ([v isKindOfClass:[UIImageView class]] && v.bounds.size.width > 44) {
-        EMRound(v, 16); v.layer.masksToBounds = YES;
+        EMRound(v, 12); v.layer.masksToBounds = YES;
     }
     for (UIView *sub in v.subviews) EMStyleView(sub);
 }
@@ -161,25 +189,24 @@ static void EMStyleBars(UIViewController *vc) {
     UINavigationBar *nav = vc.navigationController.navigationBar;
     if (nav) {
         UINavigationBarAppearance *a = [[UINavigationBarAppearance alloc] init];
-        [a configureWithOpaqueBackground];
-        a.backgroundColor = [UIColor colorWithRed:0.08 green:0.30 blue:0.92 alpha:1];
-        a.titleTextAttributes = @{NSForegroundColorAttributeName: [UIColor whiteColor],
-                                  NSFontAttributeName: [UIFont systemFontOfSize:18 weight:UIFontWeightBold]};
-        a.largeTitleTextAttributes = @{NSForegroundColorAttributeName: [UIColor whiteColor],
-                                       NSFontAttributeName: [UIFont systemFontOfSize:32 weight:UIFontWeightHeavy]};
+        [a configureWithDefaultBackground];
+        a.titleTextAttributes = @{NSForegroundColorAttributeName: EMLabel(),
+                                  NSFontAttributeName: [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold]};
+        a.largeTitleTextAttributes = @{NSForegroundColorAttributeName: EMLabel(),
+                                       NSFontAttributeName: [UIFont systemFontOfSize:32 weight:UIFontWeightBold]};
         nav.standardAppearance = a;
         nav.scrollEdgeAppearance = a;
-        nav.tintColor = [UIColor whiteColor];
+        nav.tintColor = EMAccent();
         nav.prefersLargeTitles = YES;
     }
     UITabBar *tab = vc.tabBarController.tabBar;
     if (tab) {
         UITabBarAppearance *a = [[UITabBarAppearance alloc] init];
-        [a configureWithOpaqueBackground];
-        a.backgroundColor = EMCard(tab);
+        [a configureWithDefaultBackground];
         tab.standardAppearance = a;
         if (@available(iOS 15.0, *)) tab.scrollEdgeAppearance = a;
         tab.tintColor = EMAccent();
+        if (@available(iOS 13.0, *)) tab.unselectedItemTintColor = [UIColor secondaryLabelColor];
     }
 }
 
@@ -188,14 +215,14 @@ static void EMAddPill(UIView *host) {
     UILabel *pill = [[UILabel alloc] init];
     pill.tag = 0xED1E70;
     pill.text = @"  Edlevo Modern  ";
-    pill.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
+    pill.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
     pill.textColor = [UIColor whiteColor];
     pill.textAlignment = NSTextAlignmentCenter;
+    pill.backgroundColor = EMAccent();
     pill.translatesAutoresizingMaskIntoConstraints = NO;
     EMRound(pill, 999);
     pill.layer.masksToBounds = YES;
     [host addSubview:pill];
-    EMAddGradient(pill, NO);
     [NSLayoutConstraint activateConstraints:@[
         [pill.trailingAnchor constraintEqualToAnchor:host.safeAreaLayoutGuide.trailingAnchor constant:-14],
         [pill.bottomAnchor constraintEqualToAnchor:host.safeAreaLayoutGuide.bottomAnchor constant:-16],
@@ -236,24 +263,12 @@ static void EMSwizzle(Class cls, SEL orig, SEL repl) {
 }
 @end
 
-@interface UIView (EdlevoModern)
-- (void)em_layoutSubviews;
-@end
-@implementation UIView (EdlevoModern)
-- (void)em_layoutSubviews {
-    [self em_layoutSubviews];
-    CAGradientLayer *g = objc_getAssociatedObject(self, EMGradientKey);
-    if (g) { g.frame = self.bounds; g.cornerRadius = self.layer.cornerRadius; }
-}
-@end
-
 __attribute__((constructor))
 static void EMInit(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         EMSwizzle([UIViewController class], @selector(viewDidAppear:), @selector(em_viewDidAppear:));
         EMSwizzle([WKWebView class], @selector(didMoveToWindow), @selector(em_didMoveToWindow));
-        EMSwizzle([UIView class], @selector(layoutSubviews), @selector(em_layoutSubviews));
-        [[UINavigationBar appearance] setTintColor:[UIColor whiteColor]];
+        [[UINavigationBar appearance] setTintColor:EMAccent()];
         [[UISwitch appearance] setOnTintColor:EMAccent()];
         [[UIProgressView appearance] setProgressTintColor:EMAccent()];
         [[UISegmentedControl appearance] setSelectedSegmentTintColor:EMAccent()];
