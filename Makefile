@@ -8,7 +8,7 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME := EdlevoModern
 EdlevoModern_FILES := EdlevoModern.xm
-EdlevoModern_FRAMEWORKS := UIKit WebKit QuartzCore
+EdlevoModern_FRAMEWORKS := UIKit
 EdlevoModern_CFLAGS := -fobjc-arc -fblocks -Wall -Wno-deprecated-declarations
 
 include $(THEOS_MAKE_PATH)/tweak.mk

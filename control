@@ -1,6 +1,6 @@
 Package: com.libane25.edlevomodern
 Name: EdlevoModern
-Version: 3.0.0
+Version: 1.0.3
 Architecture: iphoneos-arm64
 Description: Modern iOS 17 look and smoother feel for Edlevo (rootless). UI only, auth/backend untouched.
 Maintainer: libane25
