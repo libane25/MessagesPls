@@ -4,8 +4,8 @@ import UserNotifications
 import WebKit
 import ObjectiveC
 
-// Muse native shell v1.3.2 — smooth native chrome around muse.ai.
-// Native: solid fixed tab bar, pull-to-refresh, haptics, splash, menu/share sheets,
+// Muse native shell v1.3.3 — aggressive-smooth native chrome around muse.ai.
+// Native: solid fixed tab bar, haptics, splash, menu/share sheets,
 // keyboard-aware layout, real file downloads
 // (blob:/data:/download-attribute/attachment links -> Files + share sheet).
 // Web content stays muse.ai. WKDownload needs iOS 14.5+ SDK; this builds
@@ -73,8 +73,8 @@ final class TabButton: UIButton {
     }
     override var isHighlighted: Bool {
         didSet {
-            // No animation: instant feedback, no competing layout/transform work.
-            transform = isHighlighted ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+            // Instant alpha only: no animation, no transform compositing.
+            alpha = isHighlighted ? 0.55 : 1
         }
     }
 }
@@ -89,11 +89,10 @@ final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
 }
 
 final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate,
-                            UIScrollViewDelegate, WKScriptMessageHandler,
+                            WKScriptMessageHandler,
                             URLSessionDownloadDelegate {
     private var webView: WKWebView!
     private let progress = UIProgressView(progressViewStyle: .bar)
-    private var observation: NSKeyValueObservation?
     private let home = URL(string: "https://muse.ai")!
     private var retryButton: UIButton?
     private var splash: UIView?
@@ -106,6 +105,13 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     private var tabHidden = false
     private let haptic = UIImpactFeedbackGenerator(style: .light)
     private var hasLoadedOnce = false
+    private static let sharedProcessPool = WKProcessPool()
+    private var liteSmooth: Bool {
+        get { UserDefaults.standard.object(forKey: "liteSmooth") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "liteSmooth") }
+    }
+    private var lastDownloadProgress: Float = -1
+    private var lastDownloadProgressAt: TimeInterval = 0
     private lazy var downloadSession: URLSession = {
         let cfg = URLSessionConfiguration.background(withIdentifier: "com.libane25.museweb.downloads")
         cfg.isDiscretionary = false
@@ -133,32 +139,23 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = bg
-        haptic.prepare()
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
+        config.processPool = ViewController.sharedProcessPool
         config.allowsInlineMediaPlayback = true
-        config.mediaTypesRequiringUserActionForPlayback = []
+        // No autoplay: animated previews/videos only run after a tap,
+        // which keeps scrolling/streaming frames for the chat itself.
+        config.mediaTypesRequiringUserActionForPlayback = .all
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.applicationNameForUserAgent = "Version/17.0 Mobile/15E148 Safari/604.1"
 
-        // Native-feel CSS: no tap flash, no scrollbars, smooth momentum.
-        let css = """
-        *{-webkit-tap-highlight-color:transparent!important}
-        ::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}
-        html{scrollbar-width:none!important;overscroll-behavior-y:none}
-        body{-webkit-text-size-adjust:100%}
-        /* Lite mode: kill the expensive paint effects that make WKWebView
-           scroll/typing stutter. Layout and controls stay untouched. */
-        *,*::before,*::after{
-          -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
-          box-shadow:none!important;text-shadow:none!important;
-          will-change:auto!important;scroll-behavior:auto!important;
-          animation-duration:0.01ms!important;animation-iteration-count:1!important;
-          transition-duration:0.01ms!important}
-        /* Gift/referral button floats top-right over the battery — hide it.
-           CSS only (no polling/observer) so it costs no frames. */
+        // Lite smooth CSS v2 (default ON, toggle in Menu): animations are
+        // the main jank source in WKWebView, so page animation/transition
+        // work is removed outright instead of shortened. Layout, composer
+        // and buttons stay untouched; loading spinners become static.
+        let giftCSS = """
         button[aria-label*="gift" i],a[aria-label*="gift" i],
         [role="button"][aria-label*="gift" i],
         button[aria-label*="referral" i],a[aria-label*="referral" i],
@@ -169,9 +166,45 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         [data-testid*="gift" i],[data-testid*="referral" i],
         a[href*="referral" i]{display:none!important}
         """
-        let js = "var s=document.createElement('style');s.textContent=`\(css)`;document.documentElement.appendChild(s);"
+        let baseCSS = """
+        *{-webkit-tap-highlight-color:transparent!important}
+        ::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}
+        html{scrollbar-width:none!important;overscroll-behavior-y:none;
+          -webkit-text-size-adjust:100%}
+        """ + giftCSS
+        let liteCSS = baseCSS + """
+        *,*::before,*::after{
+          animation:none!important;transition:none!important;
+          -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
+          box-shadow:none!important;text-shadow:none!important;
+          will-change:auto!important;scroll-behavior:auto!important;
+          background-attachment:scroll!important}
+        body *:not(img):not(svg):not(video):not(canvas){
+          filter:none!important}
+        /* Long chats: skip rendering off-screen message blocks where the
+           engine supports it (ignored harmlessly where it does not). */
+        article,[role="article"]{
+          content-visibility:auto;contain-intrinsic-size:auto 600px}
+        img{content-visibility:auto;contain-intrinsic-size:auto 300px}
+        /* One simple spinner survives so loading still reads as loading. */
+        .animate-spin,[role="progressbar"]{
+          animation:muse-spin 0.9s linear infinite!important}
+        @keyframes muse-spin{to{transform:rotate(360deg)}}
+        """
+        func jsString(_ value: String) -> String {
+            let data = try! JSONSerialization.data(withJSONObject: [value])
+            return String(String(data: data, encoding: .utf8)!.dropFirst().dropLast())
+        }
+        let cssJS = """
+        (function(){var lite=\(jsString(liteCSS));var base=\(jsString(baseCSS));
+        function apply(on){var s=document.getElementById('muse-lite');
+          if(!s){s=document.createElement('style');s.id='muse-lite';
+            (document.documentElement||document).appendChild(s);}
+          s.textContent=on?lite:base;}
+        window.__museLite=apply;apply(\(liteSmooth ? "true" : "false"));})();
+        """
         config.userContentController.addUserScript(
-            WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            WKUserScript(source: cssJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
 
         // Download interception. WKWebView silently drops downloads on its
         // own: blob:/data: links, <a download>, and file links do nothing.
@@ -203,8 +236,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
               step();
             }).catch(function(){ post({kind:'blob-error', id:'', name:name||''}); });
           };
-          document.addEventListener('play', function(){ post({kind:'media-play'}); }, true);
-          document.addEventListener('pause', function(){ post({kind:'media-pause'}); }, true);
+          document.addEventListener('play', function(){ post({kind:'media-play'}); }, {capture:true,passive:true});
+          document.addEventListener('pause', function(){ post({kind:'media-pause'}); }, {capture:true,passive:true});
           document.addEventListener('click', function(e){
             var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
             if (!a) return;
@@ -240,11 +273,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
         view.addSubview(webView)
 
-        // Native pull-to-refresh
-        let refresh = UIRefreshControl()
-        refresh.tintColor = accent
-        refresh.addTarget(self, action: #selector(pullRefresh(_:)), for: .valueChanged)
-        webView.scrollView.refreshControl = refresh
+        // No pull-to-refresh: it fights chat scroll-to-top and adds scroll
+        // cost. Menu > Reload and the retry button cover recovery.
 
         buildTabBar()
 
@@ -274,13 +304,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             progress.heightAnchor.constraint(equalToConstant: 2.5)
         ])
 
-        observation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
-            guard let self = self else { return }
-            let p = Float(wv.estimatedProgress)
-            self.progress.setProgress(p, animated: false)
-            self.progress.alpha = (p > 0.02 && p < 0.99) ? 1 : 0
-            if p >= 0.99 { self.progress.setProgress(0, animated: false) }
-        }
+        // No estimatedProgress KVO: it fires constantly during streaming
+        // loads. The bar is download-only now, updated throttled below.
 
         buildSplash()
 
@@ -305,11 +330,9 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         tabBar.isOpaque = true
         tabBar.backgroundColor = UIColor(red: 0.09, green: 0.09, blue: 0.12, alpha: 1)
         tabBar.translatesAutoresizingMaskIntoConstraints = false
-        tabBar.layer.cornerRadius = 28
+        tabBar.layer.cornerRadius = 26
         tabBar.layer.cornerCurve = .continuous
         tabBar.clipsToBounds = true
-        tabBar.layer.borderWidth = 0.5
-        tabBar.layer.borderColor = UIColor(white: 1, alpha: 0.14).cgColor
         view.addSubview(tabBar)
 
         let defs: [(String, String, String)] = [
@@ -336,10 +359,10 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         NSLayoutConstraint.activate([
             tabBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
             tabBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
-            tabBar.heightAnchor.constraint(equalToConstant: 58),
+            tabBar.heightAnchor.constraint(equalToConstant: 54),
             tabBarBottom,
-            stack.topAnchor.constraint(equalTo: tabBar.topAnchor, constant: 6),
-            stack.bottomAnchor.constraint(equalTo: tabBar.bottomAnchor, constant: -6),
+            stack.topAnchor.constraint(equalTo: tabBar.topAnchor, constant: 4),
+            stack.bottomAnchor.constraint(equalTo: tabBar.bottomAnchor, constant: -4),
             stack.leadingAnchor.constraint(equalTo: tabBar.leadingAnchor, constant: 8),
             stack.trailingAnchor.constraint(equalTo: tabBar.trailingAnchor, constant: -8)
         ])
@@ -355,8 +378,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         } else if tabHidden {
             webViewBottom.constant = -view.safeAreaInsets.bottom
         } else {
-            // tab bar height 58 + 6 gap to safe area + 8 gap to web view
-            webViewBottom.constant = -(58 + 6 + 8 + view.safeAreaInsets.bottom)
+            // tab bar height 54 + 6 gap to safe area + 8 gap to web view
+            webViewBottom.constant = -(54 + 6 + 8 + view.safeAreaInsets.bottom)
         }
     }
 
@@ -431,14 +454,20 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     /// Click a visible in-page control whose label matches — adapts to muse.ai's own UI.
     private func clickInPage(keywords: [String], completion: @escaping (Bool) -> Void) {
         let list = keywords.map { "'\($0)'" }.joined(separator: ",")
+        // textContent only (innerText forces layout) and the rect check
+        // runs only after a label match — tab taps stay cheap in long chats.
         let js = """
         (function(){var ks=[\(list)];
-        var els=[].slice.call(document.querySelectorAll('a,button,[role="button"],[role="tab"]'));
+        var els=document.querySelectorAll('a,button,[role="button"],[role="tab"]');
         for(var i=0;i<els.length;i++){var e=els[i];
-          var t=((e.getAttribute('aria-label')||'')+' '+(e.innerText||e.textContent||'')).trim().toLowerCase();
-          var r=e.getBoundingClientRect();
-          if(r.width<8||r.height<8) continue;
-          for(var j=0;j<ks.length;j++){ if(t===ks[j]||t.indexOf(ks[j])===0){ e.click(); return true; } }
+          var t=((e.getAttribute('aria-label')||'')+' '+(e.textContent||''))
+            .trim().toLowerCase().slice(0,48);
+          for(var j=0;j<ks.length;j++){
+            if(t===ks[j]||t.indexOf(ks[j])===0){
+              var r=e.getBoundingClientRect();
+              if(r.width>=8&&r.height>=8){ e.click(); return true; }
+            }
+          }
         } return false;})()
         """
         webView.evaluateJavaScript(js) { result, _ in
@@ -458,7 +487,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     // MARK: Native menu / share
     private func showMenu() {
-        let sheet = UIAlertController(title: "Muse", message: "v1.3.2", preferredStyle: .actionSheet)
+        let sheet = UIAlertController(title: "Muse", message: "v1.3.3", preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: "New chat", style: .default) { [weak self] _ in
             guard let self = self else { return }
             self.clickInPage(keywords: ["new chat", "new"]) { ok in
@@ -511,6 +540,16 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             list.addAction(UIAlertAction(title: "Cancel", style: .cancel))
             list.popoverPresentationController?.sourceView = self.view
             self.present(list, animated: true)
+        })
+        sheet.addAction(UIAlertAction(
+            title: "Lite smooth mode: \(liteSmooth ? "On" : "Off")",
+            style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            self.liteSmooth.toggle()
+            self.webView.evaluateJavaScript(
+                "window.__museLite && window.__museLite(\(self.liteSmooth))",
+                completionHandler: nil)
+            self.toast("Lite smooth \(self.liteSmooth ? "on" : "off")")
         })
         sheet.addAction(UIAlertAction(title: "Clear cache (keeps login)", style: .destructive) { [weak self] _ in
             let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache,
@@ -648,6 +687,11 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
                     totalBytesExpectedToWrite: Int64) {
         guard totalBytesExpectedToWrite > 0 else { return }
         let p = Float(totalBytesWritten) / Float(totalBytesExpectedToWrite)
+        let now = Date().timeIntervalSince1970
+        // Throttle: at most ~4 updates/sec and only on visible change.
+        guard p >= 0.99 || (now - lastDownloadProgressAt > 0.25
+              && abs(p - lastDownloadProgress) > 0.01) else { return }
+        lastDownloadProgress = p; lastDownloadProgressAt = now
         DispatchQueue.main.async { [weak self] in
             self?.progress.alpha = 1
             self?.progress.setProgress(max(0.02, p), animated: false)
@@ -798,9 +842,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     private func dismissSplash() {
         guard let s = splash else { return }
         splash = nil
-        UIView.animate(withDuration: 0.18, animations: { s.alpha = 0 }) { _ in
-            s.removeFromSuperview()
-        }
+        s.removeFromSuperview()   // instant: no fade competing with first paint
     }
 
     // MARK: Keyboard / scroll
@@ -838,12 +880,6 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
                        options: UIView.AnimationOptions(rawValue: curveRaw << 16)) {
             self.view.layoutIfNeeded()
         }
-    }
-
-    @objc private func pullRefresh(_ sender: UIRefreshControl) {
-        haptic.impactOccurred()
-        webView.reload()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { sender.endRefreshing() }
     }
 
     private func showRetry() {
@@ -959,6 +995,15 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         hasLoadedOnce = true
+        // One pass per page load: off-screen images decode lazily/async so
+        // they do not block scroll frames. No observers, no polling.
+        webView.evaluateJavaScript("""
+        (function(){var imgs=document.querySelectorAll('img:not([loading])');
+        for(var i=0;i<imgs.length;i++){var im=imgs[i];
+          im.decoding='async';
+          if(im.getBoundingClientRect().top>window.innerHeight)
+            im.loading='lazy';}})()
+        """, completionHandler: nil)
         removeKeyboardAccessoryBar()
         retryButton?.removeFromSuperview(); retryButton = nil
         dismissSplash()
@@ -986,7 +1031,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         if !hasLoadedOnce && connectivity.contains(e.code) {
             showRetry()
         } else if connectivity.contains(e.code) {
-            toast("Connection problem — pull to refresh")
+            toast("Connection problem — Menu > Reload")
         }
     }
 
