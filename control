@@ -1,9 +1,9 @@
-Package: com.libane25.messageslt
-Name: MessagesLT
+Package: com.libane25.edlevomodern
+Name: EdlevoModern
 Version: 1.0.0
 Architecture: iphoneos-arm64
-Description: Longer SMS/iMessage media trim limits, with preferences (rootless)
+Description: Modern iOS 17 look and smoother feel for Edlevo (rootless). UI only, auth/backend untouched.
 Maintainer: libane25
-Author: Eric Rabil (original MessagesPls), libane25 (MessagesLT)
+Author: libane25
 Section: Tweaks
-Depends: mobilesubstrate (>= 0.9.5000), preferenceloader
+Depends: mobilesubstrate (>= 0.9.5000)

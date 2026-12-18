@@ -1,10 +1,17 @@
-.PHONY: clean package
-clean:
-	rm -rf packages muse-web-ios/Payload muse-web-ios/Muse-v133.ipa
-package:
-	bash muse-web-ios/build.sh
-	mkdir -p packages
-	cp muse-web-ios/Muse-v133.ipa packages/Muse-v133.ipa.deb
-	ls -lh packages/
+TARGET := iphone:clang:16.5:15.0
+ARCHS := arm64 arm64e
+THEOS_PACKAGE_SCHEME := rootless
+DEBUG = 0
+FINALPACKAGE = 1
 
-# Muse v1.3.3 aggressive smooth wrapper (animations off, lite CSS v2)
+include $(THEOS)/makefiles/common.mk
+
+TWEAK_NAME := EdlevoModern
+EdlevoModern_FILES := EdlevoModern.xm
+EdlevoModern_FRAMEWORKS := UIKit WebKit QuartzCore
+EdlevoModern_CFLAGS := -fobjc-arc -fblocks -Wall -Wno-deprecated-declarations
+
+include $(THEOS_MAKE_PATH)/tweak.mk
+
+after-install::
+	install.exec "killall -9 'Edlevo App' || true"
