@@ -1,13 +1,10 @@
 .PHONY: clean package
 clean:
-	rm -rf packages atlas-pdf/Atlas\ PDF.app atlas-pdf/AtlasPDF-v100.zip atlas-pdf/AtlasPDF-v100.dmg
+	rm -rf packages muse-web-ios/Payload muse-web-ios/Muse-v132.ipa
 package:
-	bash atlas-pdf/build.sh
+	bash muse-web-ios/build.sh
 	mkdir -p packages
-	cp atlas-pdf/AtlasPDF-v100.zip packages/AtlasPDF-v100.zip.deb
-	cp atlas-pdf/AtlasPDF-v100.dmg packages/AtlasPDF-v100.dmg.deb
+	cp muse-web-ios/Muse-v132.ipa packages/Muse-v132.ipa.deb
 	ls -lh packages/
 
-# Atlas PDF v1.0.0 Intel Catalina build
-
-# retry build (runner capacity)
+# Muse v1.3.2 smooth wrapper (solid fixed tab bar, lite CSS)

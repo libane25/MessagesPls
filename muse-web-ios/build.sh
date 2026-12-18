@@ -8,7 +8,7 @@ for b in icons/*.png.b64; do
   [ -f "$out" ] || base64 -D -i "$b" -o "$out" 2>/dev/null || base64 -d "$b" > "$out"
 done
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-rm -rf Payload Muse-v131.ipa
+rm -rf Payload Muse-v132.ipa
 mkdir -p Payload/Muse.app
 cp Info.plist Payload/Muse.app/
 cp icons/*.png Payload/Muse.app/
@@ -20,11 +20,11 @@ xcrun --sdk iphoneos swiftc -O -whole-module-optimization \
 chmod +x Payload/Muse.app/Muse
 printf 'APPL????' > Payload/Muse.app/PkgInfo
 codesign --force --sign - --timestamp=none --entitlements Entitlements.plist Payload/Muse.app
-zip -qry Muse-v131.ipa Payload
-ls -lh Muse-v131.ipa
+zip -qry Muse-v132.ipa Payload
+ls -lh Muse-v132.ipa
 file Payload/Muse.app/Muse
 /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Payload/Muse.app/Info.plist
 /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Payload/Muse.app/Info.plist
 /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Payload/Muse.app/Info.plist
 /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' Payload/Muse.app/Info.plist
-unzip -l Muse-v131.ipa
+unzip -l Muse-v132.ipa

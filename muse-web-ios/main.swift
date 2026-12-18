@@ -4,9 +4,9 @@ import UserNotifications
 import WebKit
 import ObjectiveC
 
-// Muse native shell v1.3 — native chrome around muse.ai.
-// Native: glass tab bar, pull-to-refresh, haptics, splash, menu/share sheets,
-// keyboard-aware layout, scroll-aware tab bar, real file downloads
+// Muse native shell v1.3.2 — smooth native chrome around muse.ai.
+// Native: solid fixed tab bar, pull-to-refresh, haptics, splash, menu/share sheets,
+// keyboard-aware layout, real file downloads
 // (blob:/data:/download-attribute/attachment links -> Files + share sheet).
 // Web content stays muse.ai. WKDownload needs iOS 14.5+ SDK; this builds
 // with the iOS 14.4 SDK, so downloads run through URLSession + cookies.
@@ -69,15 +69,12 @@ final class TabButton: UIButton {
         iconView.tintColor = c
         labelView.textColor = c
         accessibilityTraits = on ? [.button, .selected] : [.button]
-        UIView.animate(withDuration: 0.22) { self.pill.alpha = on ? 1 : 0 }
+        pill.alpha = on ? 1 : 0
     }
     override var isHighlighted: Bool {
         didSet {
-            UIView.animate(withDuration: 0.14, delay: 0,
-                           options: [.allowUserInteraction, .beginFromCurrentState]) {
-                self.transform = self.isHighlighted
-                    ? CGAffineTransform(scaleX: 0.92, y: 0.92) : .identity
-            }
+            // No animation: instant feedback, no competing layout/transform work.
+            transform = isHighlighted ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
         }
     }
 }
@@ -100,12 +97,12 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     private let home = URL(string: "https://muse.ai")!
     private var retryButton: UIButton?
     private var splash: UIView?
-    private var tabBar: UIVisualEffectView!
+    private var tabBar: UIView!
     private var tabBarBottom: NSLayoutConstraint!
     private var webViewBottom: NSLayoutConstraint!
     private var keyboardHeight: CGFloat = 0
     private var tabs: [TabButton] = []
-    private var lastOffsetY: CGFloat = 0
+    private var lastSafeAreaBottom: CGFloat = -1
     private var tabHidden = false
     private let haptic = UIImpactFeedbackGenerator(style: .light)
     private var hasLoadedOnce = false
@@ -152,6 +149,14 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         ::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}
         html{scrollbar-width:none!important;overscroll-behavior-y:none}
         body{-webkit-text-size-adjust:100%}
+        /* Lite mode: kill the expensive paint effects that make WKWebView
+           scroll/typing stutter. Layout and controls stay untouched. */
+        *,*::before,*::after{
+          -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
+          box-shadow:none!important;text-shadow:none!important;
+          will-change:auto!important;scroll-behavior:auto!important;
+          animation-duration:0.01ms!important;animation-iteration-count:1!important;
+          transition-duration:0.01ms!important}
         /* Gift/referral button floats top-right over the battery — hide it.
            CSS only (no polling/observer) so it costs no frames. */
         button[aria-label*="gift" i],a[aria-label*="gift" i],
@@ -162,13 +167,11 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         button[aria-label*="gåva" i],button[aria-label*="bjud in" i],
         button[aria-label*="värva" i],
         [data-testid*="gift" i],[data-testid*="referral" i],
-        a[href*="referral" i],
-        button:has(svg[class*="gift" i]),a:has(svg[class*="gift" i]),
-        [role="button"]:has(svg[class*="gift" i]){display:none!important}
+        a[href*="referral" i]{display:none!important}
         """
         let js = "var s=document.createElement('style');s.textContent=`\(css)`;document.documentElement.appendChild(s);"
         config.userContentController.addUserScript(
-            WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+            WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true))
 
         // Download interception. WKWebView silently drops downloads on its
         // own: blob:/data: links, <a download>, and file links do nothing.
@@ -223,15 +226,16 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
-        webView.allowsLinkPreview = true
-        webView.isOpaque = false
+        webView.allowsLinkPreview = false
+        webView.isOpaque = true
         webView.backgroundColor = bg
+        webView.scrollView.isOpaque = true
         webView.scrollView.backgroundColor = bg
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.decelerationRate = .normal
         webView.scrollView.showsVerticalScrollIndicator = false
         webView.scrollView.showsHorizontalScrollIndicator = false
-        webView.scrollView.delegate = self
+        // No scroll delegate: fixed tab bar, zero per-scroll native callbacks.
         webView.scrollView.keyboardDismissMode = .interactive
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
         view.addSubview(webView)
@@ -273,10 +277,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         observation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
             guard let self = self else { return }
             let p = Float(wv.estimatedProgress)
-            self.progress.setProgress(p, animated: p > self.progress.progress)
-            UIView.animate(withDuration: 0.25) {
-                self.progress.alpha = (p > 0.02 && p < 0.99) ? 1 : 0
-            }
+            self.progress.setProgress(p, animated: false)
+            self.progress.alpha = (p > 0.02 && p < 0.99) ? 1 : 0
             if p >= 0.99 { self.progress.setProgress(0, animated: false) }
         }
 
@@ -297,22 +299,17 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
-    // MARK: Native tab bar (glass pill)
+    // MARK: Native tab bar (solid pill — no blur/shadow, cheaper to composite)
     private func buildTabBar() {
-        tabBar = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+        tabBar = UIView()
+        tabBar.isOpaque = true
+        tabBar.backgroundColor = UIColor(red: 0.09, green: 0.09, blue: 0.12, alpha: 1)
         tabBar.translatesAutoresizingMaskIntoConstraints = false
         tabBar.layer.cornerRadius = 28
         tabBar.layer.cornerCurve = .continuous
-        tabBar.contentView.layer.cornerRadius = 28
-        tabBar.contentView.layer.cornerCurve = .continuous
-        tabBar.contentView.clipsToBounds = true
-        tabBar.contentView.backgroundColor = UIColor(white: 0.05, alpha: 0.55)
+        tabBar.clipsToBounds = true
         tabBar.layer.borderWidth = 0.5
-        tabBar.layer.borderColor = UIColor(white: 1, alpha: 0.18).cgColor
-        tabBar.layer.shadowColor = UIColor.black.cgColor
-        tabBar.layer.shadowOpacity = 0.35
-        tabBar.layer.shadowRadius = 16
-        tabBar.layer.shadowOffset = CGSize(width: 0, height: 6)
+        tabBar.layer.borderColor = UIColor(white: 1, alpha: 0.14).cgColor
         view.addSubview(tabBar)
 
         let defs: [(String, String, String)] = [
@@ -326,7 +323,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         stack.axis = .horizontal
         stack.distribution = .fillEqually
         stack.translatesAutoresizingMaskIntoConstraints = false
-        tabBar.contentView.addSubview(stack)
+        tabBar.addSubview(stack)
         for (key, title, symbol) in defs {
             let b = TabButton(key: key, title: title, symbol: symbol)
             b.addTarget(self, action: #selector(tabTapped(_:)), for: .touchUpInside)
@@ -341,27 +338,16 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             tabBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
             tabBar.heightAnchor.constraint(equalToConstant: 58),
             tabBarBottom,
-            stack.topAnchor.constraint(equalTo: tabBar.contentView.topAnchor, constant: 6),
-            stack.bottomAnchor.constraint(equalTo: tabBar.contentView.bottomAnchor, constant: -6),
-            stack.leadingAnchor.constraint(equalTo: tabBar.contentView.leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: tabBar.contentView.trailingAnchor, constant: -8)
+            stack.topAnchor.constraint(equalTo: tabBar.topAnchor, constant: 6),
+            stack.bottomAnchor.constraint(equalTo: tabBar.bottomAnchor, constant: -6),
+            stack.leadingAnchor.constraint(equalTo: tabBar.leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: tabBar.trailingAnchor, constant: -8)
         ])
-    }
-
-    private func setTabBarHidden(_ hidden: Bool, animated: Bool = true) {
-        guard hidden != tabHidden else { return }
-        tabHidden = hidden
-        tabBarBottom.constant = hidden ? 90 : -6
-        updateWebViewBottom()
-        UIView.animate(withDuration: animated ? 0.32 : 0, delay: 0,
-                       usingSpringWithDamping: 0.85, initialSpringVelocity: 0.4,
-                       options: [.curveEaseOut]) { self.view.layoutIfNeeded() }
     }
 
     /// Keep the web view (and muse.ai's bottom composer) fully above
     /// whatever occupies the bottom of the screen: the keyboard when it is
-    /// up, otherwise the tab bar (or the safe area when the bar is hidden
-    /// by scrolling).
+    /// up, otherwise the fixed tab bar.
     private func updateWebViewBottom() {
         guard webViewBottom != nil else { return }
         if keyboardHeight > 0 {
@@ -382,8 +368,13 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        // Safe-area inset is 0 until first layout; recompute once known.
-        if keyboardHeight == 0 { updateWebViewBottom() }
+        // Only recompute when the safe area actually changes (first layout,
+        // rotation) — not on every layout pass.
+        let bottom = view.safeAreaInsets.bottom
+        if keyboardHeight == 0 && bottom != lastSafeAreaBottom {
+            lastSafeAreaBottom = bottom
+            updateWebViewBottom()
+        }
     }
 
     /// WKWebView adds a form-navigation accessory bar (‹ › Done) above the
@@ -467,7 +458,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     // MARK: Native menu / share
     private func showMenu() {
-        let sheet = UIAlertController(title: "Muse", message: "v1.3.1", preferredStyle: .actionSheet)
+        let sheet = UIAlertController(title: "Muse", message: "v1.3.2", preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: "New chat", style: .default) { [weak self] _ in
             guard let self = self else { return }
             self.clickInPage(keywords: ["new chat", "new"]) { ok in
@@ -559,20 +550,11 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             label.widthAnchor.constraint(greaterThanOrEqualToConstant: 200),
             label.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -48)
         ])
-        label.alpha = 0
-        label.transform = CGAffineTransform(translationX: 0, y: 8)
-        UIView.animate(withDuration: 0.28, delay: 0,
-                       usingSpringWithDamping: 0.85, initialSpringVelocity: 0.4,
-                       options: [.curveEaseOut]) {
-            label.alpha = 1
-            label.transform = .identity
-        }
+        label.alpha = 1
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self, weak label] in
             guard let label = label, self?.currentToast === label else { return }
-            UIView.animate(withDuration: 0.3, animations: { label.alpha = 0 }) { _ in
-                label.removeFromSuperview()
-                if self?.currentToast === label { self?.currentToast = nil }
-            }
+            label.removeFromSuperview()
+            if self?.currentToast === label { self?.currentToast = nil }
         }
     }
 
@@ -668,7 +650,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         let p = Float(totalBytesWritten) / Float(totalBytesExpectedToWrite)
         DispatchQueue.main.async { [weak self] in
             self?.progress.alpha = 1
-            self?.progress.setProgress(max(0.02, p), animated: true)
+            self?.progress.setProgress(max(0.02, p), animated: false)
         }
     }
 
@@ -816,10 +798,9 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     private func dismissSplash() {
         guard let s = splash else { return }
         splash = nil
-        UIView.animate(withDuration: 0.45, animations: {
-            s.alpha = 0
-            s.transform = CGAffineTransform(scaleX: 1.04, y: 1.04)
-        }) { _ in s.removeFromSuperview() }
+        UIView.animate(withDuration: 0.18, animations: { s.alpha = 0 }) { _ in
+            s.removeFromSuperview()
+        }
     }
 
     // MARK: Keyboard / scroll
@@ -857,15 +838,6 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
                        options: UIView.AnimationOptions(rawValue: curveRaw << 16)) {
             self.view.layoutIfNeeded()
         }
-    }
-
-    func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        if keyboardHeight > 0 { lastOffsetY = scrollView.contentOffset.y; return }
-        let y = scrollView.contentOffset.y
-        defer { lastOffsetY = y }
-        if y < 40 { setTabBarHidden(false); return }
-        if y - lastOffsetY > 12 { setTabBarHidden(true) }
-        else if lastOffsetY - y > 12 { setTabBarHidden(false) }
     }
 
     @objc private func pullRefresh(_ sender: UIRefreshControl) {
