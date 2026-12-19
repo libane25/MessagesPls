@@ -50,7 +50,7 @@ def ar_member(name, data):
     hdr = f"{name:<16}{int(time.time()):<12}{0:<6}{0:<6}{0o100644:<8o}{len(data):<10}`\n".encode()
     return hdr + data + (b'\n' if len(data) % 2 else b'')
 os.makedirs('packages', exist_ok=True)
-out = 'packages/com.libane25.wardhereadblock_1.2.1_iphoneos-arm64.deb'
+out = 'packages/com.libane25.wardhereadblock_1.3.0_iphoneos-arm64.deb'
 with open(out, 'wb') as f:
     f.write(b'!<arch>\n')
     f.write(ar_member('debian-binary', b'2.0\n'))

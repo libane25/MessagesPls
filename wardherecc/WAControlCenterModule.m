@@ -19,7 +19,7 @@ static void WARunHelperSync(NSString *cmd) {
     }
 }
 
-// v1.2.1: read the small state file, never scan the multi-MB hosts file.
+// v1.3.0: read the small state file, never scan the multi-MB hosts file.
 static BOOL WAIsOn(void) {
     NSString *state = [NSString stringWithContentsOfFile:@"/var/jb/Library/WardhereAdBlock/state.txt"
                                                 encoding:NSUTF8StringEncoding error:nil];

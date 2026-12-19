@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <sys/sysctl.h>
 
-// v1.2.1: "raise" lifts mDNSResponder's jetsam task limit to 1024MB.
+// v1.3.0: "raise" lifts mDNSResponder's jetsam task limit to 1024MB.
 // LetMeBlock hardcodes 512MB; the strong Pro++ hosts list resident size is
 // ~400MB after the 420k memory cap, and v1.2.0 (510k) hit 512MB and
 // mDNSResponder was jetsam-killed in a loop, killing all DNS.

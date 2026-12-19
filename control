@@ -1,8 +1,8 @@
 Package: com.libane25.wardhereadblock
 Name: WardhereAdBlock
-Version: 1.2.1
+Version: 1.3.0
 Architecture: iphoneos-arm64
-Description: All-in-one local hosts adblock (HaGeZi Pro++ strong, installs OFF, manual enable, Settings prefs, Control Center toggle), no remote DNS
+Description: All-in-one local hosts adblock (HaGeZi Pro++ strong, installs OFF, manual enable, no whitelist, Settings prefs, Control Center toggle), no remote DNS
 Maintainer: libane25
 Author: libane25, PoomSmart (LetMeBlock, MIT), HaGeZi (list, GPL-3.0)
 Section: Tweaks
