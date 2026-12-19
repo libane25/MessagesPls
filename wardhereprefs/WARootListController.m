@@ -134,7 +134,7 @@ static NSString *WARunHelper(NSArray<NSString *> *args) {
 
         PSSpecifier *update = [PSSpecifier preferenceSpecifierNamed:@"Update Blocklist Now"
             target:self set:nil get:nil detail:nil cell:PSButtonCell edit:nil];
-        update->action = @selector(updateTapped);
+        [update setAction:@selector(updateTapped)];
         [specs addObject:update];
 
         PSSpecifier *group3 = [PSSpecifier preferenceSpecifierNamed:@"Notes"
