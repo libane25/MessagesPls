@@ -1,9 +1,10 @@
-Package: com.libane25.edlevomodern
-Name: EdlevoModern
-Version: 1.0.3
+Package: com.libane25.wardhereadblock
+Name: WardhereAdBlock
+Version: 1.2.0
 Architecture: iphoneos-arm64
-Description: Modern iOS 17 look and smoother feel for Edlevo (rootless). UI only, auth/backend untouched.
+Description: All-in-one local hosts adblock (HaGeZi Pro++ default + levels, Settings prefs, Control Center toggle), no remote DNS
 Maintainer: libane25
-Author: libane25
+Author: libane25, PoomSmart (LetMeBlock, MIT), HaGeZi (list, GPL-3.0)
 Section: Tweaks
-Depends: mobilesubstrate (>= 0.9.5000)
+Depends: mobilesubstrate (>= 0.9.5000), com.opa334.libsandy, com.opa334.ccsupport, preferenceloader, firmware (>= 15.0), curl
+Conflicts: com.ps.letmeblock

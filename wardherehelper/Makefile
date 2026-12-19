@@ -1,0 +1,11 @@
+TARGET := iphone:clang:latest:15.0
+ARCHS := arm64 arm64e
+
+include $(THEOS)/makefiles/common.mk
+
+TOOL_NAME := wardhere-adblock-helper
+wardhere-adblock-helper_FILES := helper.c
+wardhere-adblock-helper_INSTALL_PATH := /usr/bin
+wardhere-adblock-helper_CODESIGN_FLAGS := -Sentitlements.plist
+
+include $(THEOS_MAKE_PATH)/tool.mk
