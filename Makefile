@@ -1,10 +1,6 @@
-TARGET := iphone:clang:16.5:15.0
-ARCHS := arm64 arm64e
-THEOS_PACKAGE_SCHEME := rootless
-DEBUG = 0
-FINALPACKAGE = 1
-
-include $(THEOS)/makefiles/common.mk
-
-SUBPROJECTS += wardhereprefs wardherecc wardherehelper
-include $(THEOS_MAKE_PATH)/aggregate.mk
+.PHONY: clean package
+clean:
+	rm -rf packages staging wardhereprefs/.theos wardherecc/.theos wardherehelper/.theos
+package:
+	bash build.sh
+	ls -lh packages/
