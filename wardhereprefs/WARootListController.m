@@ -4,6 +4,23 @@
 #import <spawn.h>
 #import <sys/wait.h>
 
+// v1.2.1 fixes:
+// - Installs OFF. Wardhere chooses a level, then turns Enabled on manually.
+// - Status reads state/level/count files directly (fast, no helper spawn,
+//   no scanning a multi-MB hosts file on the main thread).
+// - Enabled switch runs helper synchronously so it cannot bounce back
+//   before the state file is written (v1.2.0 switch bug).
+// - Level change presents no alert during the list pop transition
+//   (v1.2.0 Settings crash); runs async, reports afterwards.
+
+static NSString *WADir = @"/var/jb/Library/WardhereAdBlock";
+
+static NSString *WAReadFile(NSString *name) {
+    NSString *s = [NSString stringWithContentsOfFile:[WADir stringByAppendingPathComponent:name]
+                                            encoding:NSUTF8StringEncoding error:nil];
+    return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+}
+
 static NSString *WARunHelper(NSArray<NSString *> *args) {
     int pipefd[2];
     if (pipe(pipefd) != 0) return @"";
@@ -16,8 +33,9 @@ static NSString *WARunHelper(NSArray<NSString *> *args) {
     [all addObjectsFromArray:args];
     char **argv = calloc(all.count + 1, sizeof(char *));
     for (NSUInteger i = 0; i < all.count; i++) argv[i] = (char *)[all[i] UTF8String];
+    char *envp[] = {(char *)"PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin", NULL};
     pid_t pid = 0;
-    int rc = posix_spawn(&pid, "/var/jb/usr/bin/wardhere-adblock-helper", &actions, NULL, argv, NULL);
+    int rc = posix_spawn(&pid, "/var/jb/usr/bin/wardhere-adblock-helper", &actions, NULL, argv, envp);
     free(argv);
     posix_spawn_file_actions_destroy(&actions);
     close(pipefd[1]);
@@ -41,18 +59,22 @@ static NSString *WARunHelper(NSArray<NSString *> *args) {
 
 - (UIColor *)accent { return [UIColor colorWithRed:0.13 green:0.77 blue:0.37 alpha:1.0]; }
 
-- (NSDictionary *)currentStatus {
-    NSString *out = WARunHelper(@[@"status"]);
-    NSMutableDictionary *d = [NSMutableDictionary dictionary];
-    for (NSString *line in [out componentsSeparatedByString:@"\n"]) {
-        if ([line isEqualToString:@"ON"] || [line isEqualToString:@"OFF"]) d[@"state"] = line;
-        else if ([line hasPrefix:@"level:"]) d[@"level"] = [[line substringFromIndex:6] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-        else if ([line hasPrefix:@"blocked domains:"]) d[@"count"] = [[line substringFromIndex:16] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-    }
-    if (!d[@"state"]) d[@"state"] = @"OFF";
-    if (!d[@"level"]) d[@"level"] = @"Pro++ (pro++)";
-    if (!d[@"count"]) d[@"count"] = @"-";
-    return d;
+- (BOOL)isOn {
+    return [WAReadFile(@"state.txt") isEqualToString:@"on"]; // default OFF
+}
+- (NSString *)level {
+    NSString *lv = WAReadFile(@"level.txt");
+    NSArray *valid = @[@"light", @"normal", @"pro", @"pro++", @"ultimate"];
+    return [valid containsObject:lv] ? lv : @"pro++";
+}
+- (NSString *)levelTitle:(NSString *)lv {
+    NSDictionary *titles = @{@"light": @"Light", @"normal": @"Normal", @"pro": @"Pro",
+                             @"pro++": @"Pro++", @"ultimate": @"Ultimate"};
+    return titles[lv] ?: @"Pro++";
+}
+- (NSString *)count {
+    NSString *c = WAReadFile(@"count.txt");
+    return c.length ? c : @"-";
 }
 
 - (UIView *)headerView {
@@ -97,11 +119,11 @@ static NSString *WARunHelper(NSArray<NSString *> *args) {
 }
 
 - (void)refreshHeader {
-    NSDictionary *s = [self currentStatus];
-    BOOL on = [s[@"state"] isEqualToString:@"ON"];
+    BOOL on = [self isOn];
     self.statusLabel.text = on ? @"●  Blocking ON" : @"○  Blocking OFF";
     self.statusLabel.textColor = on ? [self accent] : [UIColor colorWithWhite:1 alpha:0.6];
-    self.detailLabel.text = [NSString stringWithFormat:@"Level %@ · %@ domains blocked locally", s[@"level"], s[@"count"]];
+    self.detailLabel.text = [NSString stringWithFormat:@"Level %@ · %@ domains blocked locally",
+                             [self levelTitle:[self level]], [self count]];
 }
 
 - (NSArray *)specifiers {
@@ -110,8 +132,16 @@ static NSString *WARunHelper(NSArray<NSString *> *args) {
 
         PSSpecifier *group1 = [PSSpecifier preferenceSpecifierNamed:@"Protection"
             target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
-        [group1 setProperty:@"Pro++ is recommended: strongest balance, like the HaGeZi DNS profile but fully local. Light only scored 49% on adblock tests." forKey:@"footerText"];
+        [group1 setProperty:@"You are in control: pick a level first, then turn Enabled on. Pro++ is strong like the HaGeZi DNS profile, memory-capped so iOS DNS stays alive." forKey:@"footerText"];
         [specs addObject:group1];
+
+        PSSpecifier *level = [PSSpecifier preferenceSpecifierNamed:@"HaGeZi Level"
+            target:self set:@selector(setLevel:specifier:) get:@selector(getLevel:)
+            detail:NSClassFromString(@"PSListItemsController") cell:PSLinkListCell edit:nil];
+        [level setProperty:@[@"light", @"normal", @"pro", @"pro++", @"ultimate"] forKey:@"validValues"];
+        [level setProperty:@[@"Light (~160k)", @"Normal (~349k)", @"Pro (~420k, memory-capped)", @"Pro++ (~420k, strong, recommended)", @"Ultimate (~420k, most aggressive)"] forKey:@"validTitles"];
+        [level setProperty:@"level" forKey:@"key"];
+        [specs addObject:level];
 
         PSSpecifier *enabled = [PSSpecifier preferenceSpecifierNamed:@"Enabled"
             target:self set:@selector(setEnabled:specifier:) get:@selector(getEnabled:)
@@ -119,17 +149,9 @@ static NSString *WARunHelper(NSArray<NSString *> *args) {
         [enabled setProperty:@"enabled" forKey:@"key"];
         [specs addObject:enabled];
 
-        PSSpecifier *level = [PSSpecifier preferenceSpecifierNamed:@"HaGeZi Level"
-            target:self set:@selector(setLevel:specifier:) get:@selector(getLevel:)
-            detail:NSClassFromString(@"PSListItemsController") cell:PSLinkListCell edit:nil];
-        [level setProperty:@[@"light", @"normal", @"pro", @"pro++", @"ultimate"] forKey:@"validValues"];
-        [level setProperty:@[@"Light (~160k, safest)", @"Normal (~349k)", @"Pro (~464k)", @"Pro++ (~510k, recommended)", @"Ultimate (~569k, most aggressive)"] forKey:@"validTitles"];
-        [level setProperty:@"level" forKey:@"key"];
-        [specs addObject:level];
-
         PSSpecifier *group2 = [PSSpecifier preferenceSpecifierNamed:@"List"
             target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
-        [group2 setProperty:@"Update downloads the fresh HaGeZi list for your level and rebuilds locally. Do it once in a while. After changing level or toggling, close and reopen apps." forKey:@"footerText"];
+        [group2 setProperty:@"Update downloads the fresh HaGeZi list for your level and rebuilds locally. Do it once in a while. After toggling, close and reopen apps." forKey:@"footerText"];
         [specs addObject:group2];
 
         PSSpecifier *update = [PSSpecifier preferenceSpecifierNamed:@"Update Blocklist Now"
@@ -139,7 +161,7 @@ static NSString *WARunHelper(NSArray<NSString *> *args) {
 
         PSSpecifier *group3 = [PSSpecifier preferenceSpecifierNamed:@"Notes"
             target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
-        [group3 setProperty:@"BankID, Swish, Klarna, PayPal, Apple push/App Store stay whitelisted. Facebook/Instagram/YouTube core stays working; their ad/tracker domains are blocked. If an app breaks, switch level down or toggle off in Control Center. Remove any HaGeZi DNS profile in Settings > General > VPN & Device Management, otherwise remote DNS is still used. WardhereAdBlock 1.2.0" forKey:@"footerText"];
+        [group3 setProperty:@"Facebook, Instagram, WhatsApp, Muse, Google, BankID, Swish, Klarna, PayPal and Apple stay whitelisted. If an app breaks, toggle off here or in Control Center. WardhereAdBlock 1.2.1" forKey:@"footerText"];
         [specs addObject:group3];
 
         _specifiers = [specs copy];
@@ -167,56 +189,50 @@ static NSString *WARunHelper(NSArray<NSString *> *args) {
 }
 
 - (id)getEnabled:(PSSpecifier *)specifier {
-    return @([[self currentStatus][@"state"] isEqualToString:@"ON"]);
+    return @([self isOn]);
 }
 
 - (void)setEnabled:(id)value specifier:(PSSpecifier *)specifier {
     BOOL on = [value boolValue];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        WARunHelper(@[on ? @"on" : @"off"]);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self refreshHeader];
-            [self reloadSpecifiers];
-        });
-    });
+    WARunHelper(@[on ? @"on" : @"off"]); // synchronous: no switch bounce-back
+    [self refreshHeader];
 }
 
 - (id)getLevel:(PSSpecifier *)specifier {
-    NSString *level = [self currentStatus][@"level"];
-    NSRange open = [level rangeOfString:@"("];
-    NSRange close = [level rangeOfString:@")"];
-    if (open.location != NSNotFound && close.location != NSNotFound && close.location > open.location)
-        return [level substringWithRange:NSMakeRange(open.location + 1, close.location - open.location - 1)];
-    return @"pro++";
+    return [self level];
 }
 
 - (void)setLevel:(id)value specifier:(PSSpecifier *)specifier {
-    [self runLongHelper:@[@"level", value] title:[NSString stringWithFormat:@"Switching to %@…", value]];
+    if (![value isKindOfClass:[NSString class]]) return;
+    NSString *lv = value;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *out = WARunHelper(@[@"level", lv]);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self refreshHeader];
+            [self reloadSpecifiers];
+            [self showResult:out.length ? out : @"Done. Turn Enabled on when ready."];
+        });
+    });
 }
 
 - (void)updateTapped {
-    [self runLongHelper:@[@"update"] title:@"Updating blocklist…"];
-}
-
-- (void)runLongHelper:(NSArray *)args title:(NSString *)title {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-        message:@"Downloading and rebuilding locally. This can take a minute on Pro++/Ultimate."
-        preferredStyle:UIAlertControllerStyleAlert];
-    [self presentViewController:alert animated:YES completion:nil];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSString *out = WARunHelper(args);
+        NSString *out = WARunHelper(@[@"update"]);
         dispatch_async(dispatch_get_main_queue(), ^{
-            [alert dismissViewControllerAnimated:YES completion:^{
-                NSString *msg = out.length ? out : @"Done. Reopen apps.";
-                if (msg.length > 600) msg = [[msg substringToIndex:600] stringByAppendingString:@"…"];
-                UIAlertController *done = [UIAlertController alertControllerWithTitle:@"WardhereAdBlock"
-                    message:msg preferredStyle:UIAlertControllerStyleAlert];
-                [done addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-                [self presentViewController:done animated:YES completion:nil];
-                [self refreshHeader];
-                [self reloadSpecifiers];
-            }];
+            [self refreshHeader];
+            [self reloadSpecifiers];
+            [self showResult:out.length ? out : @"Done. Reopen apps."];
         });
     });
+}
+
+- (void)showResult:(NSString *)msg {
+    if (msg.length > 600) msg = [[msg substringToIndex:600] stringByAppendingString:@"…"];
+    UIAlertController *done = [UIAlertController alertControllerWithTitle:@"WardhereAdBlock"
+        message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [done addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    UIViewController *top = self;
+    while (top.presentedViewController) top = top.presentedViewController;
+    if (top.view.window) [top presentViewController:done animated:YES completion:nil];
 }
 @end
