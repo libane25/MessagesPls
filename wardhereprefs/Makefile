@@ -1,4 +1,4 @@
-TARGET := iphone:clang:latest:15.0
+TARGET := iphone:clang:16.5:15.0
 ARCHS := arm64 arm64e
 
 include $(THEOS)/makefiles/common.mk
@@ -16,3 +16,6 @@ before-all::
 	@python3 -c "import base64,sys;open(sys.argv[2],'wb').write(base64.b64decode(sys.argv[1]))" 'iVBORw0KGgoAAAANSUhEUgAAAFcAAABXCAYAAABxyNlsAAAC2ElEQVR4nO3dsXHbQBCF4QeMAxWgyJFm3IVKUAsOXJsCt+AS3IVmGCliAczkCBoYxB3uDru3b0/7R54xaYGf1guI5IgTGnp4evxouZ/nbpfrVHufqjt8RdRtNchFNwzU+0qQszcI1ONyyHPqLwK2rJzTLm7A1pXyusMN2Lb23OajG0Tlbf2SOzc63yduTK1Ma8eYXMVmIKZWusUzJlex2dPUfv/9Yn0IxT08PX5M7Lg50PeffzoeSX2UuC0TyghNgyv5X54F2hS3xw61hDbBtTgxWSB3w2U60/eCVsVlAk2lCS2O6wE0lTS0CK5n0FQS0PHjr2KBq1jgKha4igWuYkPivj2/Wh8CgAFxF9i351dz5OFwt1kCD4WbgrSa4qFwc/34+6v71xwG13q/7jUE7hGsxdQCg+Cy5h6XdWoB57jMsIBzXPbc4rJPLeAYNxcDLOAUl/Gadi8R3LOvN9Vg9VgHUi9Uik1u6wGtn8ViSPIV4G9i/1JlLZgeTmLrRHdu6Xc99+xVa0zrYEn8hFZygDkIDfiSNN55o3K1IA2svQ603tKkdinG8h7ZozSP0/Q6t2R6vZ3E1qm/hbTkfWSt+5R1HSypT+7Z/atVj7XVZS1oPJAz35Be5wOa5xZqsJj37LpuuCzroedVTNfJlQD2sA6Wuq8Fq+tfi69rsnOPHmhqOlun1uobavas2FFeTlq5zK4Wek2T5Y/hppdi2g/c+vkN8+tcLQBrWIAAF5CHYIAFSHBHjQZXatpYphYgwgXOwzDBAmS4QDsQGyxAiDtSlLi1U8g4tQApLlAOxgoLEOMCx3DMsAA5LpAGZIcFHOB6zgXudko9TC0AzC2f3GHRAuoF9na5ThMQvz9Xo9vlOs3LH6wPZqQWTxc712ufuDG9Mq0dY3IV+w83pvdcW7+7yQ3gtvbcdtdCANeV8kru3AAuK+cUn+TX2OlP8tsWyAqfQbntKyK3rMl/zT04JYPjXPEAAAAASUVORK5CYII=' Resources/icon@3x.png
 
 include $(THEOS_MAKE_PATH)/bundle.mk
+
+before-all::
+	@echo "::notice::building prefs"
