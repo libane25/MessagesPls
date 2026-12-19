@@ -3,7 +3,13 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>English</string>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>WardhereAdBlock</string>
+	<key>CFBundleName</key>
+	<string>WardhereAdBlock</string>
+	<key>CFBundleIconFile</key>
+	<string>icon</string>
 	<key>CFBundleExecutable</key>
 	<string>WardhereAdBlockCC</string>
 	<key>CFBundleIdentifier</key>
