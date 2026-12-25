@@ -4,7 +4,7 @@ import UserNotifications
 import WebKit
 import ObjectiveC
 
-// Muse native shell v1.3.3 — aggressive-smooth native chrome around muse.ai.
+// Muse native shell v1.4.0 — anti-hang smooth native chrome around muse.ai.
 // Native: solid fixed tab bar, haptics, splash, menu/share sheets,
 // keyboard-aware layout, real file downloads
 // (blob:/data:/download-attribute/attachment links -> Files + share sheet).
@@ -105,6 +105,11 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     private var tabHidden = false
     private let haptic = UIImpactFeedbackGenerator(style: .light)
     private var hasLoadedOnce = false
+    private var loadStartedAt: Date?
+    private var watchdog: Timer?
+    private var pingFailures = 0
+    private var lastReloadAt = Date.distantPast
+    private var backgroundedAt: Date?
     private static let sharedProcessPool = WKProcessPool()
     private var liteSmooth: Bool {
         get { UserDefaults.standard.object(forKey: "liteSmooth") as? Bool ?? true }
@@ -181,11 +186,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
           background-attachment:scroll!important}
         body *:not(img):not(svg):not(video):not(canvas){
           filter:none!important}
-        /* Long chats: skip rendering off-screen message blocks where the
-           engine supports it (ignored harmlessly where it does not). */
-        article,[role="article"]{
-          content-visibility:auto;contain-intrinsic-size:auto 600px}
-        img{content-visibility:auto;contain-intrinsic-size:auto 300px}
+        /* No content-visibility: intrinsic-size guesses made long-chat
+           scrolling jump/hang on iOS 17 WebKit. */
         /* One simple spinner survives so loading still reads as loading. */
         .animate-spin,[role="progressbar"]{
           animation:muse-spin 0.9s linear infinite!important}
@@ -236,8 +238,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
               step();
             }).catch(function(){ post({kind:'blob-error', id:'', name:name||''}); });
           };
-          document.addEventListener('play', function(){ post({kind:'media-play'}); }, {capture:true,passive:true});
-          document.addEventListener('pause', function(){ post({kind:'media-pause'}); }, {capture:true,passive:true});
+          var __mp=false;document.addEventListener('play', function(){ if(!__mp){__mp=true;post({kind:'media-play'});} }, {capture:true,passive:true});
+          document.addEventListener('pause', function(){ if(__mp && !document.querySelector('video:not([paused]),audio:not([paused])')){__mp=false;post({kind:'media-pause'});} }, {capture:true,passive:true});
           document.addEventListener('click', function(e){
             var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
             if (!a) return;
@@ -270,6 +272,10 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         webView.scrollView.showsHorizontalScrollIndicator = false
         // No scroll delegate: fixed tab bar, zero per-scroll native callbacks.
         webView.scrollView.keyboardDismissMode = .interactive
+        webView.scrollView.alwaysBounceVertical = false
+        webView.scrollView.bouncesZoom = false
+        webView.scrollView.minimumZoomScale = 1
+        webView.scrollView.maximumZoomScale = 1
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
         view.addSubview(webView)
 
@@ -314,12 +320,18 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillHide(_:)),
             name: UIResponder.keyboardWillHideNotification, object: nil)
 
+        NotificationCenter.default.addObserver(self, selector: #selector(appDidBackground),
+            name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appWillForeground),
+            name: UIApplication.willEnterForegroundNotification, object: nil)
+        startWatchdog()
         var start = home
         if let saved = UserDefaults.standard.string(forKey: "lastURL"),
            let u = URL(string: saved), u.host?.hasSuffix("muse.ai") == true {
             start = u
         }
-        webView.load(URLRequest(url: start, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 60))
+        loadStartedAt = Date()
+        webView.load(URLRequest(url: start, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 45))
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
@@ -459,7 +471,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         let js = """
         (function(){var ks=[\(list)];
         var els=document.querySelectorAll('a,button,[role="button"],[role="tab"]');
-        for(var i=0;i<els.length;i++){var e=els[i];
+        for(var i=0;i<els.length && i<400;i++){var e=els[i];
           var t=((e.getAttribute('aria-label')||'')+' '+(e.textContent||''))
             .trim().toLowerCase().slice(0,48);
           for(var j=0;j<ks.length;j++){
@@ -487,7 +499,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     // MARK: Native menu / share
     private func showMenu() {
-        let sheet = UIAlertController(title: "Muse", message: "v1.3.3", preferredStyle: .actionSheet)
+        let sheet = UIAlertController(title: "Muse", message: "v1.4.0", preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: "New chat", style: .default) { [weak self] _ in
             guard let self = self else { return }
             self.clickInPage(keywords: ["new chat", "new"]) { ok in
@@ -872,14 +884,60 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     }
 
     private func animateWithKeyboard(_ note: Notification) {
-        let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey]
-            as? NSNumber)?.doubleValue ?? 0.25
-        let curveRaw = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey]
-            as? NSNumber)?.uintValue ?? UInt(UIView.AnimationCurve.easeInOut.rawValue)
-        UIView.animate(withDuration: duration, delay: 0,
-                       options: UIView.AnimationOptions(rawValue: curveRaw << 16)) {
-            self.view.layoutIfNeeded()
+        // Instant resize: animating WKWebView bounds reflows the page every
+        // frame and made keyboard open/close stutter. Keyboard slides over
+        // an already-sized web view; composer stays visible.
+        view.layoutIfNeeded()
+    }
+
+    // MARK: Hang watchdog
+    private func startWatchdog() {
+        watchdog?.invalidate()
+        watchdog = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+            self?.watchdogTick()
         }
+    }
+    @objc private func appDidBackground() { backgroundedAt = Date() }
+    @objc private func appWillForeground() {
+        // Long background = WebContent process often suspended/killed.
+        if let b = backgroundedAt, Date().timeIntervalSince(b) > 300 {
+            pingWebView(reloadOnFail: true)
+        }
+        backgroundedAt = nil
+    }
+    private func watchdogTick() {
+        guard UIApplication.shared.applicationState == .active else { return }
+        if webView.isLoading, let t = loadStartedAt,
+           Date().timeIntervalSince(t) > 35,
+           Date().timeIntervalSince(lastReloadAt) > 60 {
+            lastReloadAt = Date(); loadStartedAt = Date()
+            webView.stopLoading(); webView.reload()
+            return
+        }
+        if hasLoadedOnce && !webView.isLoading { pingWebView(reloadOnFail: false) }
+    }
+    private func pingWebView(reloadOnFail: Bool) {
+        var answered = false
+        webView.evaluateJavaScript("1") { [weak self] _, _ in
+            answered = true; self?.pingFailures = 0
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self = self, !answered else { return }
+            self.pingFailures += 1
+            if (reloadOnFail || self.pingFailures >= 2),
+               Date().timeIntervalSince(self.lastReloadAt) > 60 {
+                self.lastReloadAt = Date(); self.pingFailures = 0
+                self.loadStartedAt = Date()
+                self.webView.reload()
+                self.toast("Recovered frozen page")
+            }
+        }
+    }
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        // Shed caches before WebContent gets jetsam-killed; login/cookies kept.
+        WKWebsiteDataStore.default().removeData(
+            ofTypes: [WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast) {}
     }
 
     private func showRetry() {
@@ -995,6 +1053,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         hasLoadedOnce = true
+        loadStartedAt = nil
+        pingFailures = 0
         // One pass per page load: off-screen images decode lazily/async so
         // they do not block scroll frames. No observers, no polling.
         webView.evaluateJavaScript("""
@@ -1035,13 +1095,19 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         }
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        loadStartedAt = Date()
+    }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         handleLoadError(error)
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         handleLoadError(error)
     }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard Date().timeIntervalSince(lastReloadAt) > 20 else { return }
+        lastReloadAt = Date(); loadStartedAt = Date(); webView.reload()
+    }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
